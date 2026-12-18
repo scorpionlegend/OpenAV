@@ -225,9 +225,16 @@ mod tests {
         let file = dir.path().join("new-file.txt");
         fs::write(&file, b"hello").unwrap();
 
-        let event = receiver
-            .recv_timeout(Duration::from_secs(10))
-            .expect("watcher should report the new file");
+        // macOS FSEvents can report the watched directory before (or
+        // alongside) the file itself; wait for a file event.
+        let event = loop {
+            let event = receiver
+                .recv_timeout(Duration::from_secs(10))
+                .expect("watcher should report the new file");
+            if event.path.is_file() {
+                break event;
+            }
+        };
         assert_eq!(
             fs::canonicalize(&event.path).unwrap(),
             fs::canonicalize(&file).unwrap()
