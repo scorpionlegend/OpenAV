@@ -962,3 +962,121 @@ fn signed_update_channel_round_trip() {
     assert!(applied.status.success(), "stderr: {}", stderr(&applied));
     assert_eq!(json(&applied)["version"], "2026.06.01");
 }
+
+fn toml_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+#[test]
+fn config_file_supplies_scan_defaults() {
+    let dir = TempDir::new("config-scan");
+    let samples = dir.path().join("samples");
+    let content = b"config fixture content";
+    dir.write("samples/evil.bin", content);
+    dir.write("samples/skip.tmp", b"excluded");
+    dir.write("samples/nested/deep.bin", content);
+
+    let database = dir.write(
+        "config.sigdb",
+        format!(
+            "openav-sigdb 2\nname Config Database\nsha256 {} high malware config mit Config.Sig\n",
+            sha256_hex(content)
+        )
+        .as_bytes(),
+    );
+    let config_path = dir.write(
+        "openav.toml",
+        format!(
+            "[scan]\nrecursive = true\nexclude = [\"*.tmp\"]\n\n[signatures]\npath = \"{}\"\n",
+            toml_path(&database)
+        )
+        .as_bytes(),
+    );
+
+    let output = run([
+        "scan",
+        "directory",
+        samples.to_str().unwrap(),
+        "--config",
+        config_path.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+
+    let value = json(&output);
+    assert_eq!(value["report"]["files_scanned"], 2);
+    assert_eq!(value["report"]["detections"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        value["report"]["detections"][0]["threat_name"],
+        "Config.Sig"
+    );
+    assert!(value["report"]["files_skipped"].as_u64().unwrap() >= 1);
+}
+
+#[test]
+fn cli_signature_flag_overrides_config() {
+    let dir = TempDir::new("config-override");
+    let content = b"override content";
+    let file = dir.write("sample.bin", content);
+    let wrong_database = dir.write(
+        "wrong.sigdb",
+        format!(
+            "openav-sigdb 2\nname Wrong\nsha256 {} high malware a mit Wrong.Sig\n",
+            sha256_hex(b"different content")
+        )
+        .as_bytes(),
+    );
+    let right_database = dir.write(
+        "right.sigdb",
+        format!(
+            "openav-sigdb 2\nname Right\nsha256 {} high malware b mit Override.Sig\n",
+            sha256_hex(content)
+        )
+        .as_bytes(),
+    );
+    let config_path = dir.write(
+        "openav.toml",
+        format!("[signatures]\npath = \"{}\"\n", toml_path(&wrong_database)).as_bytes(),
+    );
+
+    let from_config = run([
+        "scan",
+        "file",
+        file.to_str().unwrap(),
+        "--config",
+        config_path.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(from_config.status.success());
+    assert!(
+        json(&from_config)["report"]["detections"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    let overridden = run([
+        "scan",
+        "file",
+        file.to_str().unwrap(),
+        "--config",
+        config_path.to_str().unwrap(),
+        "--signatures",
+        right_database.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(overridden.status.code(), Some(1));
+    assert_eq!(
+        json(&overridden)["report"]["detections"][0]["threat_name"],
+        "Override.Sig"
+    );
+}
+
+#[test]
+fn invalid_config_exits_two() {
+    let dir = TempDir::new("config-invalid");
+    let config_path = dir.write("bad.toml", b"[scan]\nnot_a_field = true\n");
+    let output = run(["status", "--config", config_path.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("invalid config"));
+}

@@ -4,6 +4,8 @@
 //! formatting, and exit codes live here, while scanning and detection live in
 //! `openav-scanner` and `openav-signatures`.
 
+mod settings;
+
 use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::Read;
@@ -61,6 +63,9 @@ struct Cli {
     /// Store threat history and quarantine data here instead of the platform default
     #[arg(long, global = true, value_name = "PATH")]
     data_dir: Option<PathBuf>,
+    /// Load defaults from a TOML configuration file
+    #[arg(long, global = true, value_name = "PATH")]
+    config: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -461,18 +466,28 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
-    let data_dir = cli.data_dir;
-    match cli.command {
+    let Cli {
+        data_dir,
+        config: config_path,
+        command,
+    } = cli;
+    let file_config = match config_path.as_deref() {
+        Some(path) => settings::load(path)?,
+        None => settings::FileConfig::default(),
+    };
+    let data_dir = data_dir.or_else(|| file_config.storage.data_dir.clone());
+
+    match command {
         Command::Scan { target } => match target {
-            ScanTarget::File(args) => scan_file(args, data_dir.as_deref()),
-            ScanTarget::Directory(args) => scan_directory(args, data_dir.as_deref()),
+            ScanTarget::File(args) => scan_file(args, &file_config, data_dir.as_deref()),
+            ScanTarget::Directory(args) => scan_directory(args, &file_config, data_dir.as_deref()),
         },
         Command::Analyze { target } => match target {
             AnalyzeTarget::File(args) => analyze_file(args),
         },
         Command::Quarantine { command } => quarantine_command(command, data_dir.as_deref()),
         Command::History { command } => history_command(command, data_dir.as_deref()),
-        Command::Watch(args) => watch_command(args, data_dir.as_deref()),
+        Command::Watch(args) => watch_command(args, &file_config, data_dir.as_deref()),
         Command::Monitor(args) => monitor_command(args),
         Command::Update { command } => update_command(command, data_dir.as_deref()),
         Command::Signatures { command } => signatures_command(command),
@@ -480,26 +495,42 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
 }
 
-fn scan_file(args: FileScanArgs, data_dir: Option<&Path>) -> Result<ExitCode> {
-    let config = ScanConfig {
+fn scan_file(
+    args: FileScanArgs,
+    file_config: &settings::FileConfig,
+    data_dir: Option<&Path>,
+) -> Result<ExitCode> {
+    let mut options = args.options;
+    let base = ScanConfig {
         recursive: false,
-        exclusions: args.options.exclude.clone(),
-        scan_archives: !args.options.no_archives,
+        exclusions: options.exclude.clone(),
         ..ScanConfig::default()
     };
-    execute_scan(&args.path, config, &args.options, false, data_dir)
+    let mut config = file_config.scan_config(base);
+    config.scan_archives = file_config.archives_enabled(options.no_archives);
+    options.no_heuristics = !file_config.heuristics_enabled(options.no_heuristics);
+    options.signatures = file_config.signatures_path(options.signatures.as_deref());
+    execute_scan(&args.path, config, &options, false, data_dir)
 }
 
-fn scan_directory(args: DirectoryScanArgs, data_dir: Option<&Path>) -> Result<ExitCode> {
-    let config = ScanConfig {
+fn scan_directory(
+    args: DirectoryScanArgs,
+    file_config: &settings::FileConfig,
+    data_dir: Option<&Path>,
+) -> Result<ExitCode> {
+    let mut options = args.options;
+    let base = ScanConfig {
         recursive: args.recursive,
         follow_symlinks: args.follow_symlinks,
         max_file_size: args.max_file_size,
-        exclusions: args.options.exclude.clone(),
-        scan_archives: !args.options.no_archives,
+        exclusions: options.exclude.clone(),
         ..ScanConfig::default()
     };
-    execute_scan(&args.path, config, &args.options, true, data_dir)
+    let mut config = file_config.scan_config(base);
+    config.scan_archives = file_config.archives_enabled(options.no_archives);
+    options.no_heuristics = !file_config.heuristics_enabled(options.no_heuristics);
+    options.signatures = file_config.signatures_path(options.signatures.as_deref());
+    execute_scan(&args.path, config, &options, true, data_dir)
 }
 
 fn analyze_file(args: AnalyzeFileArgs) -> Result<ExitCode> {
@@ -860,20 +891,31 @@ fn history_command(command: HistoryCommand, data_dir: Option<&Path>) -> Result<E
     Ok(ExitCode::SUCCESS)
 }
 
-fn watch_command(args: WatchArgs, data_dir: Option<&Path>) -> Result<ExitCode> {
-    let database = load_signatures(args.signatures.as_deref(), data_dir)?;
+fn watch_command(
+    args: WatchArgs,
+    file_config: &settings::FileConfig,
+    data_dir: Option<&Path>,
+) -> Result<ExitCode> {
+    let database = load_signatures(
+        file_config
+            .signatures_path(args.signatures.as_deref())
+            .as_deref(),
+        data_dir,
+    )?;
     let signature_detector = SignatureDetector::new(database);
-    let heuristic_detector = if args.no_heuristics {
-        None
-    } else {
+    let heuristic_detector = if file_config.heuristics_enabled(args.no_heuristics) {
         Some(HeuristicDetector::with_default_rules())
+    } else {
+        None
     };
-    let exclusions = openav_scanner::exclusion::ExclusionSet::new(&args.exclude)?;
-    let config = ScanConfig {
+    let config = file_config.scan_config(ScanConfig {
         recursive: args.recursive,
         exclusions: args.exclude.clone(),
         ..ScanConfig::default()
-    };
+    });
+    let mut config = config;
+    config.scan_archives = file_config.archives_enabled(false);
+    let exclusions = openav_scanner::exclusion::ExclusionSet::new(&config.exclusions)?;
     let verbose = args.verbose;
 
     println!("Watching {} (press Ctrl+C to stop)", args.path.display());

@@ -52,6 +52,9 @@ openav scan file some-file.exe
 # Scan a directory recursively, skipping temporary files
 openav scan directory ./downloads --recursive --exclude "*.tmp"
 
+# Reuse project defaults from a TOML file
+openav scan directory ./downloads --config openav.toml
+
 # Machine-readable output
 openav scan directory ./downloads --recursive --json
 
@@ -195,6 +198,7 @@ See [docs/security.md](docs/security.md) for the full threat model.
 - [Architecture](docs/architecture.md)
 - [Security model](docs/security.md)
 - [Signature database format](docs/signatures.md)
+- [Configuration](docs/configuration.md)
 - [Update channel](docs/updates.md)
 - [Testing](docs/testing.md)
 - [Contributing](CONTRIBUTING.md)
