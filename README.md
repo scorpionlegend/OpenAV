@@ -85,9 +85,8 @@ OpenAV/
 │   ├── openav-heuristics/# heuristic scoring (Phase 5)
 │   └── openav-cli/       # the `openav` binary
 ├── rules/signatures/     # built-in signature database
-├── site/                 # static landing page (index.html)
 ├── tests/                # cross-crate assets (workspace-level)
-└── docs/                 # architecture, security, formats, testing
+└── docs/                 # landing page + architecture, security, formats, testing
 ```
 
 ## Engine usage

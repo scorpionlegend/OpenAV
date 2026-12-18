@@ -307,6 +307,23 @@ section:first-of-type { border-top: 0; }
   padding-block: clamp(3rem, 8vw, 6.5rem) clamp(2.5rem, 6vw, 4rem);
 }
 
+.dev-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem 0.75rem;
+  margin-bottom: 1.5rem;
+  padding: 0.55rem 0.75rem;
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--warn);
+  background: var(--bg-elevated);
+  color: var(--muted);
+  font-size: 0.78rem;
+  line-height: 1.55;
+}
+.dev-notice .badge { color: var(--warn); }
+.dev-notice a { color: inherit; margin-left: auto; white-space: nowrap; }
+
 .announcement {
   display: flex;
   align-items: center;
@@ -799,6 +816,12 @@ section:first-of-type { border-top: 0; }
 
     <!-- ============================== HERO ============================== -->
     <section class="hero" id="top" aria-labelledby="hero-title">
+      <div class="dev-notice" role="note">
+        <span class="badge warn">Development preview</span>
+        <span>OpenAV is in active development: signature scanning only, not a production antivirus.</span>
+        <a href="#status">capabilities <span aria-hidden="true">→</span></a>
+      </div>
+
       <div class="announcement">
         <span class="badge new">New</span>
         <span>Phases 1-3 shipped: scanner, signature engine, CLI.</span>
