@@ -1,0 +1,236 @@
+//! End-to-end tests for the `openav` binary.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use sha2::{Digest, Sha256};
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "openav-cli-{label}-{}-{unique}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).unwrap();
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn write(&self, relative: &str, contents: &[u8]) -> PathBuf {
+        let path = self.path.join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&path, contents).unwrap();
+        path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn run<I, S>(args: I) -> Output
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    Command::new(env!("CARGO_BIN_EXE_openav"))
+        .args(args)
+        .output()
+        .expect("openav binary should run")
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn json(output: &Output) -> serde_json::Value {
+    serde_json::from_str(&stdout(output)).expect("output should be valid JSON")
+}
+
+fn sha256_hex(content: &[u8]) -> String {
+    Sha256::digest(content)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[test]
+fn version_flag_works() {
+    let output = run(["--version"]);
+    assert!(output.status.success());
+    let text = stdout(&output);
+    assert!(text.contains("openav"));
+    assert!(text.contains(env!("CARGO_PKG_VERSION")));
+}
+
+#[test]
+fn help_lists_commands() {
+    let output = run(["--help"]);
+    assert!(output.status.success());
+    let text = stdout(&output);
+    for command in ["scan", "signatures", "status"] {
+        assert!(text.contains(command), "help should mention {command}");
+    }
+}
+
+#[test]
+fn status_reports_development_preview() {
+    let output = run(["status"]);
+    assert!(output.status.success());
+    let text = stdout(&output);
+    assert!(text.contains("development preview"));
+    assert!(text.contains("not a substitute"));
+}
+
+#[test]
+fn status_json_is_machine_readable() {
+    let value = json(&run(["status", "--json"]));
+    assert_eq!(value["tool"], "openav");
+    assert_eq!(value["heuristics"], false);
+    assert_eq!(value["real_time_protection"], false);
+    assert!(value["signature_database"]["signatures"].as_u64().unwrap() >= 1);
+}
+
+#[test]
+fn clean_file_scan_exits_zero() {
+    let dir = TempDir::new("clean");
+    let file = dir.write("hello.txt", b"ordinary clean content");
+    let output = run(["scan", "file", file.to_str().unwrap()]);
+    assert!(output.status.success());
+    assert!(stdout(&output).contains("no detections"));
+}
+
+#[test]
+fn signature_match_exits_one_and_reports_detection() {
+    let dir = TempDir::new("detection");
+    let content = b"harmless fixture content";
+    let file = dir.write("sample.bin", content);
+    let database = dir.write(
+        "test.sigdb",
+        format!(
+            "openav-sigdb 1\nname Test Database\nsha256 {} high malware Test.Signature\n",
+            sha256_hex(content)
+        )
+        .as_bytes(),
+    );
+
+    let output = run([
+        "scan",
+        "file",
+        file.to_str().unwrap(),
+        "--signatures",
+        database.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+
+    let value = json(&output);
+    let report = &value["report"];
+    assert_eq!(report["files_scanned"], 1);
+    assert_eq!(report["detections"][0]["threat_name"], "Test.Signature");
+    assert_eq!(report["detections"][0]["detector"], "signature");
+    assert_eq!(report["detections"][0]["classification"], "malware");
+    assert_eq!(report["detections"][0]["severity"], "high");
+}
+
+#[test]
+fn directory_scan_recurses_when_requested() {
+    let dir = TempDir::new("directory");
+    dir.write("a.txt", b"a");
+    dir.write("sub/b.txt", b"b");
+
+    let flat = json(&run([
+        "scan",
+        "directory",
+        dir.path().to_str().unwrap(),
+        "--json",
+    ]));
+    assert_eq!(flat["report"]["files_scanned"], 1);
+
+    let recursive = json(&run([
+        "scan",
+        "directory",
+        dir.path().to_str().unwrap(),
+        "--recursive",
+        "--json",
+    ]));
+    assert_eq!(recursive["report"]["files_scanned"], 2);
+    assert!(
+        recursive["report"]["detections"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn exclusions_are_applied_and_reported() {
+    let dir = TempDir::new("exclude");
+    dir.write("keep.txt", b"keep");
+    dir.write("drop.tmp", b"drop");
+
+    let value = json(&run([
+        "scan",
+        "directory",
+        dir.path().to_str().unwrap(),
+        "--recursive",
+        "--exclude",
+        "*.tmp",
+        "--json",
+    ]));
+    assert_eq!(value["report"]["files_scanned"], 1);
+    assert_eq!(value["report"]["files_skipped"], 1);
+}
+
+#[test]
+fn missing_path_exits_two() {
+    let dir = TempDir::new("missing");
+    let missing = dir.path().join("does-not-exist");
+    let output = run(["scan", "file", missing.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("error:"));
+}
+
+#[test]
+fn invalid_signature_database_exits_two() {
+    let dir = TempDir::new("bad-db");
+    let file = dir.write("x.txt", b"x");
+    let database = dir.write("bad.sigdb", b"this is not a database\n");
+
+    let output = run([
+        "scan",
+        "file",
+        file.to_str().unwrap(),
+        "--signatures",
+        database.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("invalid signature database"));
+}
+
+#[test]
+fn signatures_info_reports_database_metadata() {
+    let value = json(&run(["signatures", "info", "--json"]));
+    assert_eq!(value["format_version"], 1);
+    assert_eq!(value["algorithm"], "sha256");
+    assert!(value["signatures"].as_u64().unwrap() >= 1);
+}

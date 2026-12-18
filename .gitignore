@@ -1,0 +1,14 @@
+# Build artifacts
+/target
+**/*.rs.bk
+
+# Editor and OS files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# Local scan output
+*.scan.json
+/tmp/

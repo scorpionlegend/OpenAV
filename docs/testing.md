@@ -1,0 +1,64 @@
+# Testing
+
+## Automated tests
+
+```sh
+cargo test --workspace
+cargo clippy --workspace --all-targets
+cargo fmt --all -- --check
+```
+
+Test coverage by area:
+
+| Area | Tests |
+| --- | --- |
+| core | hex codec, severity ordering, confidence clamping, report aggregation, config validation |
+| scanner | recursive/non-recursive traversal, exclusions, size limits, bounded headers, known SHA-256 vectors, clean files, symlink cycles (Unix), missing paths |
+| signatures | database parsing, EICAR entry lookup, duplicates, malformed digests, unknown directives, version checks |
+| CLI | version/help, status, clean scan, signature match with exit code 1, JSON shape, recursion, exclusions, error exit codes |
+
+Tests create fixtures in a unique temporary directory and remove them on
+drop. No live malware is used or required.
+
+## Manual EICAR validation
+
+EICAR is a harmless standard test string. Create a file containing exactly:
+
+```text
+X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*
+```
+
+(68 characters, no trailing newline required) and scan it:
+
+```sh
+openav scan file eicar.com
+```
+
+Expected result: one detection named `EICAR-Test-File` with classification
+`test-file`, and exit code 1.
+
+> Your host antivirus will likely quarantine the file as soon as it is
+> written. That is expected. Add an exclusion for the test directory or use a
+> machine without real-time protection if you need the file to persist.
+
+The same check can be done without touching disk by hashing the string: its
+SHA-256 is
+`275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f`, which is
+the built-in database entry.
+
+## Test fixtures
+
+- Synthetic signature databases in temporary directories.
+- Harmless marker files (for example text starting with `MALWARE`) used only
+  to exercise the scanner pipeline through a test detector.
+- Hand-built file headers for future PE/ELF/Mach-O parser tests (Phase 4).
+
+Never add live malware samples to the repository.
+
+## Cross-platform notes
+
+- Symlink tests run on Unix only; creating symlinks on Windows requires
+  Developer Mode or elevated privileges.
+- Path handling is tested with both `/` and `\` separators.
+- The engine uses `std` filesystem APIs, so behavior should be identical on
+  Windows, Linux, and macOS apart from path syntax.
