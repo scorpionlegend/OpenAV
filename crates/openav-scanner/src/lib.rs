@@ -8,5 +8,7 @@ pub mod exclusion;
 pub mod progress;
 pub mod scanner;
 
+mod archive;
+
 pub use progress::{NoopReporter, ProgressReporter};
 pub use scanner::Scanner;

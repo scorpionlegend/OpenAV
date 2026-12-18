@@ -19,6 +19,7 @@ antivirus.
 | --- | --- |
 | Core engine types, errors, detection model, reports | Implemented |
 | Single-file and recursive directory scanning | Implemented |
+| ZIP member scanning with decompression-bomb limits | Implemented |
 | Streaming SHA-256 hashing with bounded header reads | Implemented |
 | Exclusion patterns, symlink cycle protection, per-file error recovery | Implemented |
 | Versioned, strictly validated signature databases | Implemented |
@@ -156,6 +157,8 @@ for detection in &report.detections {
 - Files are streamed; only a bounded header prefix is held in memory.
 - Symbolic-link cycles are detected by canonical directory tracking.
 - Signature databases are treated as untrusted input and validated.
+- Archive members are streamed, never written to disk, and bounded by entry
+  count, per-entry size, total size, and compression ratio.
 - Heuristics are advisory and can produce false positives or negatives.
 - Quarantine relies on per-user filesystem permissions rather than
   encryption at rest; it is not a substitute for full-disk encryption.

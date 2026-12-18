@@ -42,7 +42,10 @@ openav-cli ──▶ every engine crate above
      prefix (`header_size_limit`, default 1 MiB);
    - builds a `FileScanInput` with path, size, digest, and header;
    - runs every detector in registration order;
-   - attaches the file path to detections that do not set a location.
+   - attaches the file path to detections that do not set a location;
+   - if the file is a ZIP archive, streams each member through the same
+     detectors under explicit bomb limits (member count, per-member size,
+     total size, compression ratio) without writing anything to disk.
 5. The report aggregates files scanned/skipped, bytes read, detections,
    errors, duration, and cancellation state.
 

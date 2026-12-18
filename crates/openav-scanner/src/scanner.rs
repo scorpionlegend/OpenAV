@@ -11,6 +11,7 @@ use openav_core::{
 };
 use sha2::{Digest, Sha256};
 
+use crate::archive;
 use crate::exclusion::ExclusionSet;
 use crate::progress::ProgressReporter;
 
@@ -328,6 +329,16 @@ impl<'a> Scanner<'a> {
                         reporter.on_detection(&detection);
                         report.detections.push(detection);
                     }
+                }
+
+                if self.config.scan_archives && archive::is_zip(&header) {
+                    let outcome = archive::scan_zip(path, &self.config, &self.detectors, reporter);
+                    report.archive_entries_scanned += outcome.entries_scanned;
+                    report.archive_entries_skipped += outcome.entries_skipped;
+                    report.bytes_scanned += outcome.bytes_scanned;
+                    report.detections.extend(outcome.detections);
+                    report.errors.extend(outcome.errors);
+                    report.cancelled |= outcome.cancelled;
                 }
 
                 reporter.on_file_scanned(path, size);
@@ -650,5 +661,153 @@ mod tests {
         let report = scan_dir(&dir, ScanConfig::default());
         assert_eq!(report.files_scanned, 1);
         assert_eq!(report.files_skipped, 1);
+    }
+
+    fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        use std::io::Write as _;
+
+        let file = fs::File::create(path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, contents) in entries {
+            writer.start_file(*name, options).unwrap();
+            writer.write_all(contents).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+
+    #[test]
+    fn scans_archive_members() {
+        let dir = TempDir::new("archive");
+        let archive = dir.path().join("sample.zip");
+        write_zip(
+            &archive,
+            &[("clean.txt", b"hello"), ("malware.bin", b"MALWARE inside")],
+        );
+
+        let detector = MarkerDetector::default();
+        let mut scanner = Scanner::new(ScanConfig::default()).unwrap();
+        scanner.add_detector(&detector);
+        let report = scanner.scan_file(&archive, &mut NoopReporter).unwrap();
+
+        assert_eq!(report.files_scanned, 1);
+        assert_eq!(report.archive_entries_scanned, 2);
+        assert_eq!(report.archive_entries_skipped, 0);
+        assert_eq!(report.detections.len(), 1);
+        assert!(
+            report.detections[0]
+                .location
+                .as_deref()
+                .unwrap()
+                .contains("malware.bin")
+        );
+    }
+
+    #[test]
+    fn archive_entry_size_limit_is_enforced() {
+        let dir = TempDir::new("archive-size");
+        let archive = dir.path().join("sample.zip");
+        write_zip(&archive, &[("big.bin", b"MALWARE inside")]);
+
+        let detector = MarkerDetector::default();
+        let mut scanner = Scanner::new(ScanConfig {
+            max_archive_entry_size: 4,
+            ..ScanConfig::default()
+        })
+        .unwrap();
+        scanner.add_detector(&detector);
+        let report = scanner.scan_file(&archive, &mut NoopReporter).unwrap();
+
+        assert_eq!(report.archive_entries_scanned, 0);
+        assert_eq!(report.archive_entries_skipped, 1);
+        assert!(report.detections.is_empty());
+    }
+
+    #[test]
+    fn archive_total_size_limit_stops_expansion() {
+        let dir = TempDir::new("archive-total");
+        let archive = dir.path().join("sample.zip");
+        write_zip(
+            &archive,
+            &[("a.bin", b"aaaa"), ("b.bin", b"bbbb"), ("c.bin", b"cccc")],
+        );
+
+        let scanner = Scanner::new(ScanConfig {
+            max_archive_total_size: 5,
+            ..ScanConfig::default()
+        })
+        .unwrap();
+        let report = scanner.scan_file(&archive, &mut NoopReporter).unwrap();
+
+        assert_eq!(report.archive_entries_scanned, 1);
+        assert_eq!(report.archive_entries_skipped, 2);
+    }
+
+    #[test]
+    fn archive_compression_ratio_limit_is_enforced() {
+        let dir = TempDir::new("archive-ratio");
+        let archive = dir.path().join("sample.zip");
+        let zeros = vec![0u8; 2 * 1024 * 1024];
+        write_zip(&archive, &[("zeros.bin", &zeros)]);
+
+        let scanner = Scanner::new(ScanConfig {
+            max_archive_compression_ratio: 2,
+            ..ScanConfig::default()
+        })
+        .unwrap();
+        let report = scanner.scan_file(&archive, &mut NoopReporter).unwrap();
+
+        assert_eq!(report.archive_entries_scanned, 0);
+        assert_eq!(report.archive_entries_skipped, 1);
+    }
+
+    #[test]
+    fn archive_scanning_can_be_disabled() {
+        let dir = TempDir::new("archive-off");
+        let archive = dir.path().join("sample.zip");
+        write_zip(&archive, &[("malware.bin", b"MALWARE")]);
+
+        let detector = MarkerDetector::default();
+        let mut scanner = Scanner::new(ScanConfig {
+            scan_archives: false,
+            ..ScanConfig::default()
+        })
+        .unwrap();
+        scanner.add_detector(&detector);
+        let report = scanner.scan_file(&archive, &mut NoopReporter).unwrap();
+
+        assert_eq!(report.archive_entries_scanned, 0);
+        assert!(report.detections.is_empty());
+    }
+
+    #[test]
+    fn corrupt_archive_is_reported_without_aborting_scan() {
+        let dir = TempDir::new("archive-corrupt");
+        let archive = dir.path().join("broken.zip");
+        fs::write(&archive, b"PK\x03\x04 definitely not a zip").unwrap();
+
+        let scanner = Scanner::new(ScanConfig::default()).unwrap();
+        let report = scanner.scan_file(&archive, &mut NoopReporter).unwrap();
+
+        assert_eq!(report.files_scanned, 1);
+        assert_eq!(report.errors.len(), 1);
+        assert!(report.errors[0].message.contains("invalid ZIP"));
+    }
+
+    #[test]
+    fn archive_traversal_names_are_skipped() {
+        let dir = TempDir::new("archive-traversal");
+        let archive = dir.path().join("sample.zip");
+        write_zip(&archive, &[("../escape.bin", b"MALWARE")]);
+
+        let detector = MarkerDetector::default();
+        let mut scanner = Scanner::new(ScanConfig::default()).unwrap();
+        scanner.add_detector(&detector);
+        let report = scanner.scan_file(&archive, &mut NoopReporter).unwrap();
+
+        assert_eq!(report.archive_entries_scanned, 0);
+        assert_eq!(report.archive_entries_skipped, 1);
+        assert!(report.detections.is_empty());
     }
 }

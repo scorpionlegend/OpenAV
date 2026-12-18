@@ -169,6 +169,9 @@ struct CommonScanOptions {
     /// Disable heuristic scoring during the scan
     #[arg(long)]
     no_heuristics: bool,
+    /// Do not inspect archive members
+    #[arg(long)]
+    no_archives: bool,
     /// Record detections in threat history
     #[arg(long)]
     history: bool,
@@ -469,6 +472,7 @@ fn scan_file(args: FileScanArgs, data_dir: Option<&Path>) -> Result<ExitCode> {
     let config = ScanConfig {
         recursive: false,
         exclusions: args.options.exclude.clone(),
+        scan_archives: !args.options.no_archives,
         ..ScanConfig::default()
     };
     execute_scan(&args.path, config, &args.options, false, data_dir)
@@ -480,6 +484,7 @@ fn scan_directory(args: DirectoryScanArgs, data_dir: Option<&Path>) -> Result<Ex
         follow_symlinks: args.follow_symlinks,
         max_file_size: args.max_file_size,
         exclusions: args.options.exclude.clone(),
+        scan_archives: !args.options.no_archives,
         ..ScanConfig::default()
     };
     execute_scan(&args.path, config, &args.options, true, data_dir)

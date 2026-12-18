@@ -38,8 +38,12 @@ pub struct ScanReport {
     pub files_scanned: u64,
     /// Number of entries deliberately not inspected.
     pub files_skipped: u64,
-    /// Total bytes read while hashing files.
+    /// Total bytes read while scanning, including archive members.
     pub bytes_scanned: u64,
+    /// Archive members inspected.
+    pub archive_entries_scanned: u64,
+    /// Archive members deliberately skipped.
+    pub archive_entries_skipped: u64,
     /// Findings produced by detectors.
     pub detections: Vec<Detection>,
     /// Recoverable errors encountered during the scan.
@@ -59,6 +63,8 @@ impl ScanReport {
             files_scanned: 0,
             files_skipped: 0,
             bytes_scanned: 0,
+            archive_entries_scanned: 0,
+            archive_entries_skipped: 0,
             detections: Vec::new(),
             errors: Vec::new(),
             duration_ms: 0,
@@ -89,6 +95,8 @@ impl ScanReport {
         self.files_scanned += other.files_scanned;
         self.files_skipped += other.files_skipped;
         self.bytes_scanned += other.bytes_scanned;
+        self.archive_entries_scanned += other.archive_entries_scanned;
+        self.archive_entries_skipped += other.archive_entries_skipped;
         self.detections.extend(other.detections);
         self.errors.extend(other.errors);
         self.duration_ms += other.duration_ms;

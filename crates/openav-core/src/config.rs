@@ -23,6 +23,16 @@ pub struct ScanConfig {
     pub header_size_limit: usize,
     /// Maximum directory depth when walking the filesystem.
     pub max_depth: usize,
+    /// Inspect archive members (currently ZIP).
+    pub scan_archives: bool,
+    /// Maximum number of members read from one archive.
+    pub max_archive_entries: usize,
+    /// Maximum uncompressed size of one archive member.
+    pub max_archive_entry_size: u64,
+    /// Maximum total uncompressed bytes read from one archive.
+    pub max_archive_total_size: u64,
+    /// Maximum uncompressed-to-compressed ratio accepted for one member.
+    pub max_archive_compression_ratio: u64,
 }
 
 impl Default for ScanConfig {
@@ -34,6 +44,11 @@ impl Default for ScanConfig {
             exclusions: Vec::new(),
             header_size_limit: DEFAULT_HEADER_SIZE_LIMIT,
             max_depth: DEFAULT_MAX_DEPTH,
+            scan_archives: true,
+            max_archive_entries: 1000,
+            max_archive_entry_size: 64 * 1024 * 1024,
+            max_archive_total_size: 256 * 1024 * 1024,
+            max_archive_compression_ratio: 1000,
         }
     }
 }
@@ -56,6 +71,26 @@ impl ScanConfig {
         if self.max_file_size == Some(0) {
             return Err(OpenAvError::config(
                 "max_file_size must be greater than zero",
+            ));
+        }
+        if self.max_archive_entries == 0 {
+            return Err(OpenAvError::config(
+                "max_archive_entries must be greater than zero",
+            ));
+        }
+        if self.max_archive_entry_size == 0 {
+            return Err(OpenAvError::config(
+                "max_archive_entry_size must be greater than zero",
+            ));
+        }
+        if self.max_archive_total_size == 0 {
+            return Err(OpenAvError::config(
+                "max_archive_total_size must be greater than zero",
+            ));
+        }
+        if self.max_archive_compression_ratio == 0 {
+            return Err(OpenAvError::config(
+                "max_archive_compression_ratio must be greater than zero",
             ));
         }
         Ok(())
@@ -90,6 +125,30 @@ mod tests {
 
         let config = ScanConfig {
             max_file_size: Some(0),
+            ..ScanConfig::default()
+        };
+        assert!(config.validate().is_err());
+
+        let config = ScanConfig {
+            max_archive_entries: 0,
+            ..ScanConfig::default()
+        };
+        assert!(config.validate().is_err());
+
+        let config = ScanConfig {
+            max_archive_entry_size: 0,
+            ..ScanConfig::default()
+        };
+        assert!(config.validate().is_err());
+
+        let config = ScanConfig {
+            max_archive_total_size: 0,
+            ..ScanConfig::default()
+        };
+        assert!(config.validate().is_err());
+
+        let config = ScanConfig {
+            max_archive_compression_ratio: 0,
             ..ScanConfig::default()
         };
         assert!(config.validate().is_err());

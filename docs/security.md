@@ -21,6 +21,10 @@ model, and known limitations.
   lines at 4 KiB, entries at 1,000,000, names at 256 bytes. Digests must be
   exactly 64 hex characters; severities and classifications are enumerated;
   unknown directives and duplicate digests are rejected.
+- **Bounded archive expansion.** ZIP members are streamed through the same
+  detector pipeline with limits on member count, per-member size, total
+  uncompressed bytes, and compression ratio. Members are never extracted to
+  disk, and archive traversal stops at the first limit.
 - **Safe Rust.** The workspace forbids `unsafe` code
   (`[workspace.lints.rust] unsafe_code = "forbid"`). Platform-specific
   integrations added later must isolate any necessary `unsafe` code and

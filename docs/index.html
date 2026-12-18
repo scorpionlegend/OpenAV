@@ -916,9 +916,9 @@ section:first-of-type { border-top: 0; }
           <span class="tag">[ safety ]</span>
           <h3>Bounded and safe</h3>
           <p>
-            Streaming SHA-256, a 1 MiB header cap for analyzers, canonical-path
-            cycle detection, and <code>unsafe_code = forbid</code> across the
-            workspace.
+            Streaming SHA-256, a 1 MiB header cap for analyzers, bounded
+            archive expansion, canonical-path cycle detection, and
+            <code>unsafe_code = forbid</code> across the workspace.
           </p>
         </article>
         <article class="feature">
@@ -961,6 +961,7 @@ section:first-of-type { border-top: 0; }
               <tr><td><code>... <span class="flag">--exclude</span> &lt;glob&gt;</code></td><td>Skip paths by glob (repeatable).</td></tr>
               <tr><td><code>... <span class="flag">--follow-symlinks</span></code></td><td>Follow links; cycles are still detected.</td></tr>
               <tr><td><code>... <span class="flag">--max-file-size</span> &lt;bytes&gt;</code></td><td>Skip files above a size limit.</td></tr>
+              <tr><td><code>... <span class="flag">--no-archives</span></code></td><td>Skip ZIP member inspection.</td></tr>
               <tr><td><code>... <span class="flag">--json</span></code></td><td>Emit a machine-readable report.</td></tr>
               <tr><td><code>... <span class="flag">--verbose</span></code></td><td>Print each file as it is scanned.</td></tr>
               <tr><td><code>... <span class="flag">--no-heuristics</span></code></td><td>Disable advisory heuristic scoring.</td></tr>
@@ -1010,6 +1011,8 @@ section:first-of-type { border-top: 0; }
   <span class="ok">"report"</span><span class="out">: {</span>
     <span class="ok">"files_scanned"</span><span class="out">: 128,</span>
     <span class="ok">"bytes_scanned"</span><span class="out">: 50536448,</span>
+    <span class="ok">"archive_entries_scanned"</span><span class="out">: 0,</span>
+    <span class="ok">"archive_entries_skipped"</span><span class="out">: 0,</span>
     <span class="ok">"detections"</span><span class="out">: [],</span>
     <span class="ok">"errors"</span><span class="out">: [],</span>
     <span class="ok">"duration_ms"</span><span class="out">: 412,</span>
