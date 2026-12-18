@@ -5,13 +5,18 @@
 //! member count, per-member size, total uncompressed size, and compression
 //! ratio. Members are streamed through the normal detector pipeline; nothing
 //! is ever written to disk.
+//!
+//! Supported containers: ZIP, TAR, GZIP, and TAR.GZ (detected by extension for
+//! the gzip stream).
 
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use flate2::read::GzDecoder;
 use openav_core::{Detection, Detector, FileScanInput, ScanConfig, ScanError};
 use sha2::{Digest, Sha256};
+use tar::Archive as TarArchive;
 use zip::ZipArchive;
 
 use crate::progress::ProgressReporter;
@@ -43,22 +48,49 @@ impl ArchiveScanOutcome {
     }
 }
 
+/// Scans a supported archive, or returns `None` when the header is not one.
+pub(crate) fn scan(
+    path: &Path,
+    header: &[u8],
+    config: &ScanConfig,
+    detectors: &[&dyn Detector],
+    reporter: &mut dyn ProgressReporter,
+) -> Option<ArchiveScanOutcome> {
+    if is_zip(header) {
+        Some(scan_zip(path, config, detectors, reporter))
+    } else if is_tar(header) {
+        Some(scan_tar(path, config, detectors, reporter))
+    } else if is_gzip(header) {
+        Some(scan_gzip(path, config, detectors, reporter))
+    } else {
+        None
+    }
+}
+
 /// Returns `true` when the header starts like a ZIP archive.
-pub(crate) fn is_zip(header: &[u8]) -> bool {
+fn is_zip(header: &[u8]) -> bool {
     header.starts_with(b"PK\x03\x04")
         || header.starts_with(b"PK\x05\x06")
         || header.starts_with(b"PK\x07\x08")
 }
 
-/// Scans the members of a ZIP archive with all configured limits.
-pub(crate) fn scan_zip(
+/// Returns `true` for a POSIX tar header.
+fn is_tar(header: &[u8]) -> bool {
+    header.len() > 262 && &header[257..262] == b"ustar"
+}
+
+/// Returns `true` for a gzip stream.
+fn is_gzip(header: &[u8]) -> bool {
+    header.starts_with(&[0x1f, 0x8b])
+}
+
+fn scan_zip(
     path: &Path,
     config: &ScanConfig,
     detectors: &[&dyn Detector],
     reporter: &mut dyn ProgressReporter,
 ) -> ArchiveScanOutcome {
     let mut outcome = ArchiveScanOutcome::new();
-
     let file = match File::open(path) {
         Ok(file) => file,
         Err(error) => {
@@ -143,69 +175,265 @@ pub(crate) fn scan_zip(
             break;
         }
 
-        let mut hasher = Sha256::new();
-        let mut header = Vec::with_capacity(config.header_size_limit.min(READ_BUFFER_SIZE));
-        let mut buffer = vec![0u8; READ_BUFFER_SIZE];
-        let mut actual_size = 0u64;
-        let mut read_error = None;
-
-        loop {
-            match entry.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(read) => {
-                    actual_size += read as u64;
-                    if actual_size > config.max_archive_entry_size {
-                        read_error = Some("archive member grew past the size limit".to_string());
-                        break;
-                    }
-                    hasher.update(&buffer[..read]);
-                    if header.len() < config.header_size_limit {
-                        let available = config.header_size_limit - header.len();
-                        let take = available.min(read);
-                        header.extend_from_slice(&buffer[..take]);
-                    }
-                }
-                Err(error) => {
-                    read_error = Some(format!("archive member read failed: {error}"));
-                    break;
-                }
-            }
+        if let Some(scanned) = scan_member(
+            &mut entry,
+            &member_path,
+            config.max_archive_entry_size,
+            config.header_size_limit,
+            detectors,
+            &mut outcome,
+            reporter,
+        ) {
+            total_uncompressed = total_uncompressed.saturating_add(scanned);
         }
-
-        if let Some(message) = read_error {
-            outcome.entries_skipped += 1;
-            record_error(&member_path, message, &mut outcome, reporter);
-            continue;
-        }
-
-        total_uncompressed = total_uncompressed.saturating_add(actual_size);
-
-        let digest = hasher.finalize();
-        let mut sha256 = [0u8; 32];
-        sha256.copy_from_slice(&digest);
-        let input = FileScanInput {
-            path: &member_path,
-            size: actual_size,
-            sha256,
-            header: &header,
-        };
-
-        for detector in detectors {
-            for mut detection in detector.inspect(&input) {
-                if detection.location.is_none() {
-                    detection.location = Some(member_path.display().to_string());
-                }
-                reporter.on_detection(&detection);
-                outcome.detections.push(detection);
-            }
-        }
-
-        outcome.entries_scanned += 1;
-        outcome.bytes_scanned += actual_size;
-        reporter.on_file_scanned(&member_path, actual_size);
     }
 
     outcome
+}
+
+fn scan_tar(
+    path: &Path,
+    config: &ScanConfig,
+    detectors: &[&dyn Detector],
+    reporter: &mut dyn ProgressReporter,
+) -> ArchiveScanOutcome {
+    let mut outcome = ArchiveScanOutcome::new();
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) => {
+            record_error(path, error.to_string(), &mut outcome, reporter);
+            return outcome;
+        }
+    };
+    scan_tar_reader(
+        file,
+        path,
+        config,
+        config.max_archive_total_size,
+        detectors,
+        &mut outcome,
+        reporter,
+    );
+    outcome
+}
+
+fn scan_gzip(
+    path: &Path,
+    config: &ScanConfig,
+    detectors: &[&dyn Detector],
+    reporter: &mut dyn ProgressReporter,
+) -> ArchiveScanOutcome {
+    let mut outcome = ArchiveScanOutcome::new();
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) => {
+            record_error(path, error.to_string(), &mut outcome, reporter);
+            return outcome;
+        }
+    };
+    let compressed_size = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);
+    let ratio_limit = config
+        .max_archive_compression_ratio
+        .saturating_mul(compressed_size.max(1));
+
+    if looks_like_tar_gz(path) {
+        let total_limit = config.max_archive_total_size.min(ratio_limit);
+        scan_tar_reader(
+            GzDecoder::new(file),
+            path,
+            config,
+            total_limit,
+            detectors,
+            &mut outcome,
+            reporter,
+        );
+    } else {
+        let member_path = virtual_path(path, Path::new("decompressed"));
+        let max_bytes = config.max_archive_entry_size.min(ratio_limit);
+        let mut decoder = GzDecoder::new(file);
+        scan_member(
+            &mut decoder,
+            &member_path,
+            max_bytes,
+            config.header_size_limit,
+            detectors,
+            &mut outcome,
+            reporter,
+        );
+    }
+
+    outcome
+}
+
+fn scan_tar_reader<R: Read>(
+    reader: R,
+    archive_path: &Path,
+    config: &ScanConfig,
+    total_limit: u64,
+    detectors: &[&dyn Detector],
+    outcome: &mut ArchiveScanOutcome,
+    reporter: &mut dyn ProgressReporter,
+) {
+    let mut archive = TarArchive::new(reader);
+    let entries = match archive.entries() {
+        Ok(entries) => entries,
+        Err(error) => {
+            record_error(
+                archive_path,
+                format!("invalid TAR stream: {error}"),
+                outcome,
+                reporter,
+            );
+            return;
+        }
+    };
+
+    let mut total_uncompressed = 0u64;
+    for (index, entry) in entries.enumerate() {
+        if reporter.is_cancelled() {
+            outcome.cancelled = true;
+            break;
+        }
+        if index >= config.max_archive_entries {
+            outcome.entries_skipped += 1;
+            reporter.on_file_skipped(archive_path, "archive member limit reached");
+            break;
+        }
+
+        let mut entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                record_error(
+                    archive_path,
+                    format!("could not read TAR member: {error}"),
+                    outcome,
+                    reporter,
+                );
+                continue;
+            }
+        };
+        if !entry.header().entry_type().is_file() {
+            continue;
+        }
+
+        let member_path = entry
+            .path()
+            .map(|member| virtual_path(archive_path, &member))
+            .unwrap_or_else(|_| virtual_path(archive_path, Path::new("unnamed")));
+        let declared_size = entry.header().size().unwrap_or(0);
+
+        if declared_size > config.max_archive_entry_size {
+            outcome.entries_skipped += 1;
+            reporter.on_file_skipped(&member_path, "archive member exceeds the size limit");
+            continue;
+        }
+        let remaining = total_limit.saturating_sub(total_uncompressed);
+        if declared_size > remaining {
+            outcome.entries_skipped += 1;
+            reporter.on_file_skipped(archive_path, "archive total size limit reached");
+            break;
+        }
+
+        if let Some(scanned) = scan_member(
+            &mut entry,
+            &member_path,
+            remaining,
+            config.header_size_limit,
+            detectors,
+            outcome,
+            reporter,
+        ) {
+            total_uncompressed = total_uncompressed.saturating_add(scanned);
+        }
+    }
+}
+
+/// Streams one member through hashing and the detector pipeline.
+///
+/// Returns the number of bytes scanned, or `None` when the member was skipped
+/// or failed.
+fn scan_member<R: Read>(
+    reader: &mut R,
+    member_path: &Path,
+    max_bytes: u64,
+    header_limit: usize,
+    detectors: &[&dyn Detector],
+    outcome: &mut ArchiveScanOutcome,
+    reporter: &mut dyn ProgressReporter,
+) -> Option<u64> {
+    let mut hasher = Sha256::new();
+    let mut header = Vec::with_capacity(header_limit.min(READ_BUFFER_SIZE));
+    let mut buffer = vec![0u8; READ_BUFFER_SIZE];
+    let mut total = 0u64;
+
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => {
+                total += read as u64;
+                if total > max_bytes {
+                    outcome.entries_skipped += 1;
+                    record_error(
+                        member_path,
+                        "archive member exceeds the expansion limit",
+                        outcome,
+                        reporter,
+                    );
+                    return None;
+                }
+                hasher.update(&buffer[..read]);
+                if header.len() < header_limit {
+                    let available = header_limit - header.len();
+                    let take = available.min(read);
+                    header.extend_from_slice(&buffer[..take]);
+                }
+            }
+            Err(error) => {
+                outcome.entries_skipped += 1;
+                record_error(
+                    member_path,
+                    format!("archive member read failed: {error}"),
+                    outcome,
+                    reporter,
+                );
+                return None;
+            }
+        }
+    }
+
+    let digest = hasher.finalize();
+    let mut sha256 = [0u8; 32];
+    sha256.copy_from_slice(&digest);
+    let input = FileScanInput {
+        path: member_path,
+        size: total,
+        sha256,
+        header: &header,
+    };
+
+    for detector in detectors {
+        for mut detection in detector.inspect(&input) {
+            if detection.location.is_none() {
+                detection.location = Some(member_path.display().to_string());
+            }
+            reporter.on_detection(&detection);
+            outcome.detections.push(detection);
+        }
+    }
+
+    outcome.entries_scanned += 1;
+    outcome.bytes_scanned += total;
+    reporter.on_file_scanned(member_path, total);
+    Some(total)
+}
+
+fn looks_like_tar_gz(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    name.ends_with(".tar.gz") || name.ends_with(".tgz")
 }
 
 fn virtual_path(archive: &Path, member: &Path) -> PathBuf {

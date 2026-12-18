@@ -331,8 +331,10 @@ impl<'a> Scanner<'a> {
                     }
                 }
 
-                if self.config.scan_archives && archive::is_zip(&header) {
-                    let outcome = archive::scan_zip(path, &self.config, &self.detectors, reporter);
+                if self.config.scan_archives
+                    && let Some(outcome) =
+                        archive::scan(path, &header, &self.config, &self.detectors, reporter)
+                {
                     report.archive_entries_scanned += outcome.entries_scanned;
                     report.archive_entries_skipped += outcome.entries_skipped;
                     report.bytes_scanned += outcome.bytes_scanned;
@@ -721,6 +723,115 @@ mod tests {
             writer.write_all(contents).unwrap();
         }
         writer.finish().unwrap();
+    }
+
+    fn write_tar(path: &Path, entries: &[(&str, &[u8])]) {
+        let file = fs::File::create(path).unwrap();
+        let mut builder = tar::Builder::new(file);
+        for (name, contents) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(contents.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, *name, *contents).unwrap();
+        }
+        builder.finish().unwrap();
+    }
+
+    fn write_gzip(path: &Path, contents: &[u8]) {
+        use std::io::Write as _;
+
+        let file = fs::File::create(path).unwrap();
+        let mut encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        encoder.write_all(contents).unwrap();
+        encoder.finish().unwrap();
+    }
+
+    #[test]
+    fn scans_tar_members() {
+        let dir = TempDir::new("tar");
+        let archive = dir.path().join("sample.tar");
+        write_tar(
+            &archive,
+            &[("clean.txt", b"hello"), ("malware.bin", b"MALWARE in tar")],
+        );
+
+        let detector = MarkerDetector::default();
+        let mut scanner = Scanner::new(ScanConfig::default()).unwrap();
+        scanner.add_detector(&detector);
+        let report = scanner.scan_file(&archive, &mut NoopReporter).unwrap();
+
+        assert_eq!(report.archive_entries_scanned, 2);
+        assert_eq!(report.detections.len(), 1);
+        assert!(
+            report.detections[0]
+                .location
+                .as_deref()
+                .unwrap()
+                .contains("malware.bin")
+        );
+    }
+
+    #[test]
+    fn scans_gzip_stream() {
+        let dir = TempDir::new("gzip");
+        let archive = dir.path().join("sample.gz");
+        write_gzip(&archive, b"MALWARE compressed");
+
+        let detector = MarkerDetector::default();
+        let mut scanner = Scanner::new(ScanConfig::default()).unwrap();
+        scanner.add_detector(&detector);
+        let report = scanner.scan_file(&archive, &mut NoopReporter).unwrap();
+
+        assert_eq!(report.archive_entries_scanned, 1);
+        assert_eq!(report.detections.len(), 1);
+    }
+
+    #[test]
+    fn scans_tar_gz_by_extension() {
+        let dir = TempDir::new("tar-gz");
+        let inner = dir.path().join("inner.tar");
+        write_tar(&inner, &[("malware.bin", b"MALWARE in tar.gz")]);
+        let archive = dir.path().join("sample.tar.gz");
+        write_gzip(&archive, &fs::read(&inner).unwrap());
+
+        let detector = MarkerDetector::default();
+        let mut scanner = Scanner::new(ScanConfig::default()).unwrap();
+        scanner.add_detector(&detector);
+        let report = scanner.scan_file(&archive, &mut NoopReporter).unwrap();
+
+        assert_eq!(report.archive_entries_scanned, 1);
+        assert_eq!(report.detections.len(), 1);
+    }
+
+    #[test]
+    fn tar_member_size_limit_is_enforced() {
+        let dir = TempDir::new("tar-size");
+        let archive = dir.path().join("sample.tar");
+        write_tar(&archive, &[("big.bin", b"MALWARE")]);
+
+        let scanner = Scanner::new(ScanConfig {
+            max_archive_entry_size: 4,
+            ..ScanConfig::default()
+        })
+        .unwrap();
+        let report = scanner.scan_file(&archive, &mut NoopReporter).unwrap();
+
+        assert_eq!(report.archive_entries_scanned, 0);
+        assert_eq!(report.archive_entries_skipped, 1);
+    }
+
+    #[test]
+    fn corrupt_gzip_is_reported_without_aborting_scan() {
+        let dir = TempDir::new("gzip-corrupt");
+        let archive = dir.path().join("broken.gz");
+        fs::write(&archive, b"\x1f\x8b definitely not gzip").unwrap();
+
+        let scanner = Scanner::new(ScanConfig::default()).unwrap();
+        let report = scanner.scan_file(&archive, &mut NoopReporter).unwrap();
+
+        assert_eq!(report.files_scanned, 1);
+        assert!(!report.errors.is_empty());
     }
 
     #[test]
