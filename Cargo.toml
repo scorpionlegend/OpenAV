@@ -15,6 +15,7 @@ openav-scanner = { path = "crates/openav-scanner" }
 openav-signatures = { path = "crates/openav-signatures" }
 openav-analyzer = { path = "crates/openav-analyzer" }
 openav-heuristics = { path = "crates/openav-heuristics" }
+openav-threats = { path = "crates/openav-threats" }
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

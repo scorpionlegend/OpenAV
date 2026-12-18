@@ -4,11 +4,11 @@ OpenAV is a modular, cross-platform antivirus engine written in Rust. It is
 designed as a reusable engine that applications can embed, with a CLI
 (`openav`) for testing and day-to-day use.
 
-**Status: development preview (Phases 1-5).** OpenAV performs SHA-256
+**Status: development preview (Phases 1-6).** OpenAV performs SHA-256
 signature scanning plus explainable heuristic scoring, with safe on-demand
-file analysis. Heuristic findings are advisory and never trigger automatic
-deletion. It is **not** a substitute for a production antivirus and does not
-yet provide behavioral or real-time protection.
+file analysis and a verified quarantine. Heuristic findings are advisory and
+never trigger automatic deletion. It is **not** a substitute for a production
+antivirus and does not yet provide behavioral or real-time protection.
 
 ## Features
 
@@ -23,7 +23,7 @@ yet provide behavioral or real-time protection.
 | CLI: `scan`, `analyze`, `signatures`, `status`, JSON output, exit codes | Implemented |
 | PE / ELF / Mach-O structural analysis | Implemented (`openav analyze file`) |
 | Heuristic scoring and confidence | Implemented (advisory, explainable) |
-| Quarantine, threat history, restoration | Planned (Phase 6) |
+| Quarantine, threat history, restoration | Implemented (verified, explicit actions) |
 | Real-time / behavioral detection, secure updates | Planned (Phase 7) |
 
 ## Quick start
@@ -50,6 +50,12 @@ openav analyze file suspicious.ps1 --json
 
 # Heuristic scoring is advisory and can be disabled
 openav scan file some-file.exe --no-heuristics
+
+# Quarantine detections and manage them
+openav scan file some-file.exe --quarantine
+openav quarantine list
+openav quarantine restore <id> --output ./restored-file
+openav history list
 
 # Database and engine status
 openav signatures info
@@ -91,6 +97,7 @@ OpenAV/
 │   ├── openav-signatures/# signature database + signature detector
 │   ├── openav-analyzer/  # PE/ELF/Mach-O and script analysis
 │   ├── openav-heuristics/# weighted heuristic scoring
+│   ├── openav-threats/   # quarantine vault + threat history
 │   └── openav-cli/       # the `openav` binary
 ├── rules/signatures/     # built-in signature database
 ├── tests/                # cross-crate assets (workspace-level)
@@ -126,8 +133,9 @@ for detection in &report.detections {
 - Symbolic-link cycles are detected by canonical directory tracking.
 - Signature databases are treated as untrusted input and validated.
 - Heuristics are advisory and can produce false positives or negatives.
-- Behavioral detection, quarantine, and definition updates are not
-  implemented yet.
+- Quarantine relies on per-user filesystem permissions rather than
+  encryption at rest; it is not a substitute for full-disk encryption.
+- Behavioral detection and definition updates are not implemented yet.
 - No real-time protection is provided.
 
 See [docs/security.md](docs/security.md) for the full threat model.

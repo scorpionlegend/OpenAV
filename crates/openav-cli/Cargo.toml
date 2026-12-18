@@ -17,6 +17,7 @@ openav-scanner = { workspace = true }
 openav-signatures = { workspace = true }
 openav-analyzer = { workspace = true }
 openav-heuristics = { workspace = true }
+openav-threats = { workspace = true }
 clap = { workspace = true }
 serde_json = { workspace = true }
 

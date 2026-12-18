@@ -8,14 +8,14 @@ extended with new detection technologies without touching traversal code.
 
 ```text
 openav-core          (no engine dependencies)
-   ▲     ▲     ▲
+   ▲     ▲     ▲              ▲
+   │     │     │              └──────────── openav-threats
    │     │     └────────────── openav-signatures
-   │     │                          ▲
-   │     └──────── openav-scanner ──┘ (only through core::Detector)
+   │     └──────── openav-scanner
    │
    └── openav-analyzer ──▶ openav-heuristics
 
-openav-cli ──▶ openav-core, openav-scanner, openav-signatures
+openav-cli ──▶ every engine crate above
 ```
 
 `openav-core` defines the shared data model:
@@ -83,6 +83,17 @@ confidence derived from the score and an explanation listing every matched
 rule. A single weak indicator stays below the threshold. Findings are
 advisory: the engine never deletes or quarantines on a heuristic alone.
 
+## Threat management
+
+`openav-threats` owns persistent state under a per-user data directory:
+`history.json` records detections and their lifecycle, and
+`quarantine/{objects,meta}` stores moved files with metadata. Quarantine only
+happens through an explicit CLI flag or command. Stored objects use a
+non-executable extension and private permissions; restoration verifies the
+recorded SHA-256 and size, writes through a temporary file, and refuses to
+overwrite an existing destination. IDs are validated as fixed-length hex
+before being joined to vault paths, which prevents traversal.
+
 ## Design constraints
 
 - **No file execution.** Detectors only read bytes.
@@ -90,8 +101,8 @@ advisory: the engine never deletes or quarantines on a heuristic alone.
   and analyzers see at most `header_size_limit` bytes.
 - **Safe Rust.** The workspace forbids `unsafe_code`.
 - **Platform isolation.** The engine crates use `std` filesystem APIs only.
-  Future OS integrations (quarantine, real-time monitoring) get dedicated
-  crates so the core stays portable.
+  Real-time monitoring and other OS integrations get dedicated crates so the
+  core stays portable.
 - **Honest detection.** A finding always carries a detector kind, severity,
   confidence, and explanation.
 

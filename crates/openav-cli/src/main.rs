@@ -4,6 +4,7 @@
 //! formatting, and exit codes live here, while scanning and detection live in
 //! `openav-scanner` and `openav-signatures`.
 
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -11,11 +12,12 @@ use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
 use openav_analyzer::{FileAnalysis, analyze_with_path};
-use openav_core::{Detection, OpenAvError, Result, ScanConfig, ScanReport};
+use openav_core::{Detection, OpenAvError, Result, ScanConfig, ScanReport, ThreatClassification};
 use openav_heuristics::{HeuristicDetector, HeuristicEngine, HeuristicResult, MAX_SCORE};
 use openav_scanner::{ProgressReporter, Scanner};
 use openav_signatures::database::BUILTIN_DB_LABEL;
 use openav_signatures::{SignatureDatabase, SignatureDetector};
+use openav_threats::{QuarantineEntry, ThreatManager, ThreatRecord, default_data_dir};
 use serde_json::json;
 
 #[derive(Debug, Parser)]
@@ -32,6 +34,9 @@ use serde_json::json;
                   2  error, invalid usage, or cancelled scan"
 )]
 struct Cli {
+    /// Store threat history and quarantine data here instead of the platform default
+    #[arg(long, global = true, value_name = "PATH")]
+    data_dir: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -47,6 +52,16 @@ enum Command {
     Analyze {
         #[command(subcommand)]
         target: AnalyzeTarget,
+    },
+    /// Manage quarantined files
+    Quarantine {
+        #[command(subcommand)]
+        command: QuarantineCommand,
+    },
+    /// Show recorded threat history
+    History {
+        #[command(subcommand)]
+        command: HistoryCommand,
     },
     /// Inspect malware signature databases
     Signatures {
@@ -133,6 +148,67 @@ struct CommonScanOptions {
     /// Disable heuristic scoring during the scan
     #[arg(long)]
     no_heuristics: bool,
+    /// Record detections in threat history
+    #[arg(long)]
+    history: bool,
+    /// Quarantine detected files (implies recording them in history)
+    #[arg(long)]
+    quarantine: bool,
+    /// Also quarantine heuristic/suspicious findings
+    #[arg(long, requires = "quarantine")]
+    quarantine_suspicious: bool,
+}
+
+#[derive(Debug, Subcommand)]
+enum QuarantineCommand {
+    /// List quarantined files
+    List {
+        /// Emit machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show details for one quarantined file
+    Info {
+        /// Quarantine entry ID
+        id: String,
+        /// Emit machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Restore a quarantined file after integrity verification
+    Restore {
+        /// Quarantine entry ID
+        id: String,
+        /// Restore here instead of the original location
+        #[arg(long, value_name = "PATH")]
+        output: Option<PathBuf>,
+        /// Emit machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Permanently delete a quarantined file
+    Remove {
+        /// Quarantine entry ID
+        id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum HistoryCommand {
+    /// List recorded threats
+    List {
+        /// Emit machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Mark a recorded threat as a false positive
+    FalsePositive {
+        /// Threat record ID
+        id: String,
+        /// Note explaining the decision
+        #[arg(long, value_name = "NOTE")]
+        note: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -160,29 +236,32 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
+    let data_dir = cli.data_dir;
     match cli.command {
         Command::Scan { target } => match target {
-            ScanTarget::File(args) => scan_file(args),
-            ScanTarget::Directory(args) => scan_directory(args),
+            ScanTarget::File(args) => scan_file(args, data_dir.as_deref()),
+            ScanTarget::Directory(args) => scan_directory(args, data_dir.as_deref()),
         },
         Command::Analyze { target } => match target {
             AnalyzeTarget::File(args) => analyze_file(args),
         },
+        Command::Quarantine { command } => quarantine_command(command, data_dir.as_deref()),
+        Command::History { command } => history_command(command, data_dir.as_deref()),
         Command::Signatures { command } => signatures_command(command),
         Command::Status { json } => status(json),
     }
 }
 
-fn scan_file(args: FileScanArgs) -> Result<ExitCode> {
+fn scan_file(args: FileScanArgs, data_dir: Option<&Path>) -> Result<ExitCode> {
     let config = ScanConfig {
         recursive: false,
         exclusions: args.options.exclude.clone(),
         ..ScanConfig::default()
     };
-    execute_scan(&args.path, config, &args.options, false)
+    execute_scan(&args.path, config, &args.options, false, data_dir)
 }
 
-fn scan_directory(args: DirectoryScanArgs) -> Result<ExitCode> {
+fn scan_directory(args: DirectoryScanArgs, data_dir: Option<&Path>) -> Result<ExitCode> {
     let config = ScanConfig {
         recursive: args.recursive,
         follow_symlinks: args.follow_symlinks,
@@ -190,7 +269,7 @@ fn scan_directory(args: DirectoryScanArgs) -> Result<ExitCode> {
         exclusions: args.options.exclude.clone(),
         ..ScanConfig::default()
     };
-    execute_scan(&args.path, config, &args.options, true)
+    execute_scan(&args.path, config, &args.options, true, data_dir)
 }
 
 fn analyze_file(args: AnalyzeFileArgs) -> Result<ExitCode> {
@@ -340,6 +419,7 @@ fn execute_scan(
     config: ScanConfig,
     options: &CommonScanOptions,
     directory: bool,
+    data_dir: Option<&Path>,
 ) -> Result<ExitCode> {
     let database = load_signatures(options.signatures.as_deref())?;
     let signature_detector = SignatureDetector::new(database);
@@ -357,13 +437,183 @@ fn execute_scan(
         scanner.scan_file(path, &mut reporter)?
     };
 
+    let threat_actions = apply_threat_actions(&report, options, data_dir)?;
+
     if options.json {
-        print_json_report(&report)?;
+        print_json_report(&report, &threat_actions)?;
     } else {
         print_human_report(&report);
+        print_threat_actions(&threat_actions);
     }
 
     Ok(exit_code_for(&report))
+}
+
+/// Applies optional history/quarantine requests to the detections of a scan.
+fn apply_threat_actions(
+    report: &ScanReport,
+    options: &CommonScanOptions,
+    data_dir: Option<&Path>,
+) -> Result<Vec<ThreatRecord>> {
+    if !options.history && !options.quarantine {
+        return Ok(Vec::new());
+    }
+    let mut manager = open_threat_manager(data_dir)?;
+    let mut seen = HashSet::new();
+    let mut records = Vec::new();
+
+    for detection in &report.detections {
+        let Some(location) = detection.location.as_deref() else {
+            continue;
+        };
+        if !seen.insert(location.to_string()) {
+            continue;
+        }
+        let path = Path::new(location);
+
+        if options.quarantine {
+            if detection.classification == ThreatClassification::Suspicious
+                && !options.quarantine_suspicious
+            {
+                eprintln!(
+                    "warning: not quarantining suspicious finding for {} \
+                     (pass --quarantine-suspicious to include it)",
+                    path.display()
+                );
+                if options.history {
+                    records.push(manager.record_detection(detection, path)?);
+                }
+                continue;
+            }
+            records.push(manager.quarantine_file(detection, path)?);
+        } else {
+            records.push(manager.record_detection(detection, path)?);
+        }
+    }
+
+    Ok(records)
+}
+
+fn open_threat_manager(data_dir: Option<&Path>) -> Result<ThreatManager> {
+    match data_dir {
+        Some(directory) => ThreatManager::open(directory),
+        None => ThreatManager::open_default(),
+    }
+}
+
+fn print_threat_actions(records: &[ThreatRecord]) {
+    if records.is_empty() {
+        return;
+    }
+    println!("Threat actions ({}):", records.len());
+    for record in records {
+        println!(
+            "  {} [{}] {}",
+            record.id,
+            record.action.as_str(),
+            record.original_path
+        );
+    }
+}
+
+fn quarantine_command(command: QuarantineCommand, data_dir: Option<&Path>) -> Result<ExitCode> {
+    let mut manager = open_threat_manager(data_dir)?;
+    match command {
+        QuarantineCommand::List { json } => {
+            let entries = manager.quarantine_entries()?;
+            if json {
+                print_json(&json!({
+                    "data_dir": manager.data_dir().display().to_string(),
+                    "quarantine": entries,
+                }))?;
+            } else if entries.is_empty() {
+                println!("Quarantine is empty.");
+            } else {
+                println!("Quarantined files ({}):", entries.len());
+                for entry in &entries {
+                    println!(
+                        "  {}  {}  {} bytes  {}",
+                        entry.id, entry.threat_name, entry.file_size, entry.original_path
+                    );
+                }
+            }
+        }
+        QuarantineCommand::Info { id, json } => {
+            let entry = manager.quarantine_entry(&id)?;
+            if json {
+                print_json(&json!({ "entry": entry }))?;
+            } else {
+                print_quarantine_entry(&entry);
+            }
+        }
+        QuarantineCommand::Restore { id, output, json } => {
+            let restored = manager.restore(&id, output.as_deref())?;
+            if json {
+                print_json(&json!({
+                    "id": id,
+                    "restored": restored.display().to_string(),
+                }))?;
+            } else {
+                println!("Restored {id} to {}", restored.display());
+            }
+        }
+        QuarantineCommand::Remove { id } => {
+            manager.remove(&id)?;
+            println!("Removed quarantined file {id}.");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn print_quarantine_entry(entry: &QuarantineEntry) {
+    println!("Quarantine entry {}", entry.id);
+    println!(
+        "Threat: {} ({}, {} severity)",
+        entry.threat_name, entry.classification, entry.severity
+    );
+    println!(
+        "Confidence: {} ({})",
+        entry.confidence,
+        entry.detector.as_str()
+    );
+    println!("Original path: {}", entry.original_path);
+    println!("Size: {} bytes", entry.file_size);
+    println!("SHA-256: {}", entry.sha256);
+    println!("Quarantined at: {}", entry.quarantined_at);
+    println!("Reason: {}", entry.explanation);
+}
+
+fn history_command(command: HistoryCommand, data_dir: Option<&Path>) -> Result<ExitCode> {
+    let mut manager = open_threat_manager(data_dir)?;
+    match command {
+        HistoryCommand::List { json } => {
+            let records = manager.history();
+            if json {
+                print_json(&json!({
+                    "data_dir": manager.data_dir().display().to_string(),
+                    "history": records,
+                }))?;
+            } else if records.is_empty() {
+                println!("Threat history is empty.");
+            } else {
+                println!("Threat history ({}):", records.len());
+                for record in records {
+                    println!(
+                        "  {}  {}  {}  {}",
+                        record.id,
+                        record.action.as_str(),
+                        record.threat_name,
+                        record.original_path
+                    );
+                }
+            }
+        }
+        HistoryCommand::FalsePositive { id, note } => {
+            manager.mark_false_positive(&id, note.as_deref())?;
+            println!("Marked {id} as a false positive.");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn load_signatures(path: Option<&Path>) -> Result<SignatureDatabase> {
@@ -413,6 +663,7 @@ fn signatures_command(command: SignaturesCommand) -> Result<ExitCode> {
 fn status(json_output: bool) -> Result<ExitCode> {
     let database = SignatureDatabase::builtin()?;
     let platform = format!("{} {}", std::env::consts::OS, std::env::consts::ARCH);
+    let data_directory = default_data_dir().map(|path| path.display().to_string());
 
     if json_output {
         print_json(&json!({
@@ -430,6 +681,8 @@ fn status(json_output: bool) -> Result<ExitCode> {
             "detectors": ["signatures", "heuristics"],
             "file_analysis": true,
             "heuristics": true,
+            "threat_management": true,
+            "data_directory": data_directory,
             "real_time_protection": false,
         }))?;
     } else {
@@ -442,6 +695,13 @@ fn status(json_output: bool) -> Result<ExitCode> {
         println!("Detectors enabled: signatures (SHA-256), heuristics (weighted rules)");
         println!("File analysis: available (openav analyze file <path>)");
         println!("Heuristics: enabled (explainable, advisory)");
+        println!("Threat management: quarantine + history available");
+        println!(
+            "Data directory: {}",
+            data_directory
+                .as_deref()
+                .unwrap_or("not determined (set OPENAV_DATA_DIR)")
+        );
         println!("Real-time protection: not available");
         println!();
         println!(
@@ -499,11 +759,12 @@ fn print_human_report(report: &ScanReport) {
     }
 }
 
-fn print_json_report(report: &ScanReport) -> Result<()> {
+fn print_json_report(report: &ScanReport, threat_actions: &[ThreatRecord]) -> Result<()> {
     print_json(&json!({
         "tool": "openav",
         "version": env!("CARGO_PKG_VERSION"),
         "report": report,
+        "threat_actions": threat_actions,
     }))
 }
 

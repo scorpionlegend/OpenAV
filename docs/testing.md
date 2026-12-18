@@ -17,7 +17,8 @@ Test coverage by area:
 | signatures | database parsing, EICAR entry lookup, duplicates, malformed digests, unknown directives, version checks |
 | analyzer | format identification, bounded PE/ELF/Mach-O parsing, truncated and malformed headers, script indicators, entropy |
 | heuristics | rule matching, threshold behavior, score capping, confidence bounds, threat naming, scanner detector integration |
-| CLI | version/help, status, clean scan, signature match with exit code 1, JSON shape, recursion, exclusions, file analysis, error exit codes |
+| threats | quarantine round-trip, integrity failure, restore overwrite refusal, removal, false-positive updates, path-traversal IDs, Unix vault permissions |
+| CLI | version/help, status, clean scan, signature match with exit code 1, JSON shape, recursion, exclusions, file analysis, quarantine and history workflows, heuristic quarantine opt-in, error exit codes |
 
 Tests create fixtures in a unique temporary directory and remove them on
 drop. No live malware is used or required.

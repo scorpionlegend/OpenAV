@@ -24,6 +24,11 @@ pub enum OpenAvError {
         /// Human-readable description of the invalid setting.
         reason: String,
     },
+    /// A threat management operation (history or quarantine) failed.
+    ThreatManagement {
+        /// Human-readable description of the failure.
+        reason: String,
+    },
 }
 
 impl OpenAvError {
@@ -56,6 +61,14 @@ impl OpenAvError {
             reason: reason.into(),
         }
     }
+
+    /// Creates a threat management error.
+    #[must_use]
+    pub fn threat_management(reason: impl Into<String>) -> Self {
+        Self::ThreatManagement {
+            reason: reason.into(),
+        }
+    }
 }
 
 impl fmt::Display for OpenAvError {
@@ -67,6 +80,7 @@ impl fmt::Display for OpenAvError {
             }
             Self::Scan { reason } => write!(f, "scan error: {reason}"),
             Self::InvalidConfig { reason } => write!(f, "invalid configuration: {reason}"),
+            Self::ThreatManagement { reason } => write!(f, "threat management error: {reason}"),
         }
     }
 }
@@ -77,7 +91,8 @@ impl Error for OpenAvError {
             Self::Io(source) => Some(source),
             Self::InvalidSignatureDatabase { .. }
             | Self::Scan { .. }
-            | Self::InvalidConfig { .. } => None,
+            | Self::InvalidConfig { .. }
+            | Self::ThreatManagement { .. } => None,
         }
     }
 }

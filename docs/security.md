@@ -25,8 +25,14 @@ model, and known limitations.
   (`[workspace.lints.rust] unsafe_code = "forbid"`). Platform-specific
   integrations added later must isolate any necessary `unsafe` code and
   document its invariants.
-- **No automatic deletion.** The scanner reports findings; it never deletes,
-  quarantines, or modifies scanned files.
+- **No automatic deletion.** Scanning never deletes or modifies files.
+  Quarantine is an explicit, reversible action (`--quarantine` or an
+  `openav quarantine` command), is never automatic for heuristic-only
+  findings, and is digest-verified before restoration.
+- **Quarantine hardening.** Objects are stored with a non-executable
+  extension and private permissions, metadata records size and SHA-256,
+  restoration refuses to overwrite, and IDs are restricted to hexadecimal so
+  they cannot escape the vault directory.
 
 ## Threat model
 
@@ -54,8 +60,9 @@ Adversaries and hazards:
   a performance issue, not a safety issue.
 - Scan cancellation is supported by the engine API but is not wired to a
   console key binding in the CLI yet.
-- There is no quarantine, and therefore no quarantine hardening, restoration,
-  or integrity preservation yet (Phase 6).
+- Quarantine contents are not encrypted at rest; protection relies on
+  per-user filesystem permissions (0700/0600 on Unix, user-profile ACLs on
+  Windows). Concurrent processes are not coordinated with a lock file.
 - Signature updates are not implemented; the built-in database is compiled
   into the binary and can be overridden with `--signatures`.
 - Reparse points / junctions on Windows are treated as symlinks by
