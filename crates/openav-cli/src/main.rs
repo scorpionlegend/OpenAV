@@ -4,10 +4,13 @@
 //! formatting, and exit codes live here, while scanning and detection live in
 //! `openav-scanner` and `openav-signatures`.
 
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
+use openav_analyzer::{FileAnalysis, analyze_with_path};
 use openav_core::{Detection, OpenAvError, Result, ScanConfig, ScanReport};
 use openav_scanner::{ProgressReporter, Scanner};
 use openav_signatures::database::BUILTIN_DB_LABEL;
@@ -39,6 +42,11 @@ enum Command {
         #[command(subcommand)]
         target: ScanTarget,
     },
+    /// Inspect a file's structure without executing it
+    Analyze {
+        #[command(subcommand)]
+        target: AnalyzeTarget,
+    },
     /// Inspect malware signature databases
     Signatures {
         #[command(subcommand)]
@@ -58,6 +66,28 @@ enum ScanTarget {
     File(FileScanArgs),
     /// Scan a directory
     Directory(DirectoryScanArgs),
+}
+
+#[derive(Debug, Subcommand)]
+enum AnalyzeTarget {
+    /// Analyze a single file
+    File(AnalyzeFileArgs),
+}
+
+#[derive(Debug, Args)]
+struct AnalyzeFileArgs {
+    /// File to analyze
+    path: PathBuf,
+    /// Emit machine-readable JSON
+    #[arg(long)]
+    json: bool,
+    /// Maximum number of leading bytes to inspect
+    #[arg(
+        long,
+        value_name = "BYTES",
+        default_value_t = openav_core::config::DEFAULT_HEADER_SIZE_LIMIT
+    )]
+    header_size: usize,
 }
 
 #[derive(Debug, Args)]
@@ -131,6 +161,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             ScanTarget::File(args) => scan_file(args),
             ScanTarget::Directory(args) => scan_directory(args),
         },
+        Command::Analyze { target } => match target {
+            AnalyzeTarget::File(args) => analyze_file(args),
+        },
         Command::Signatures { command } => signatures_command(command),
         Command::Status { json } => status(json),
     }
@@ -154,6 +187,114 @@ fn scan_directory(args: DirectoryScanArgs) -> Result<ExitCode> {
         ..ScanConfig::default()
     };
     execute_scan(&args.path, config, &args.options, true)
+}
+
+fn analyze_file(args: AnalyzeFileArgs) -> Result<ExitCode> {
+    if args.header_size == 0 {
+        return Err(OpenAvError::config("header size must be greater than zero"));
+    }
+    let metadata = std::fs::metadata(&args.path)?;
+    if !metadata.is_file() {
+        return Err(OpenAvError::scan(format!(
+            "{} is not a regular file",
+            args.path.display()
+        )));
+    }
+    let header = read_header(&args.path, args.header_size)?;
+    let analysis = analyze_with_path(&header, metadata.len(), &args.path);
+
+    if args.json {
+        print_json(&json!({
+            "tool": "openav",
+            "version": env!("CARGO_PKG_VERSION"),
+            "path": args.path.display().to_string(),
+            "analysis": analysis,
+        }))?;
+    } else {
+        print_analysis(&args.path, &analysis);
+    }
+
+    Ok(ExitCode::SUCCESS)
+}
+
+fn read_header(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    let file = File::open(path)?;
+    let mut reader = file.take(u64::try_from(limit).unwrap_or(u64::MAX));
+    let mut header = Vec::with_capacity(limit.min(1024 * 1024));
+    reader.read_to_end(&mut header)?;
+    Ok(header)
+}
+
+fn print_analysis(path: &Path, analysis: &FileAnalysis) {
+    println!("OpenAV {} file analysis", env!("CARGO_PKG_VERSION"));
+    println!("Path: {}", path.display());
+    println!(
+        "Size: {} bytes ({} analyzed)",
+        analysis.file_size, analysis.header_len
+    );
+    println!("Format: {}", analysis.format);
+    println!("Entropy: {:.2} bits/byte", analysis.entropy);
+
+    if let Some(pe) = &analysis.pe {
+        println!("Machine: {} ({:#06x})", pe.machine_name(), pe.machine);
+        println!("Subsystem: {}", pe.subsystem_name());
+        println!("Entry point: {:#x}", pe.entry_point);
+        println!("Image base: {:#x}", pe.image_base);
+        println!("Sections ({}):", pe.section_count());
+        for section in &pe.sections {
+            let entropy = section
+                .entropy
+                .map_or_else(|| "-".to_string(), |value| format!("{value:.2}"));
+            println!(
+                "  {:<8} raw {:<8} entropy {:<5} [{}]",
+                section.name,
+                section.raw_size,
+                entropy,
+                section.permissions()
+            );
+        }
+    }
+
+    if let Some(elf) = &analysis.elf {
+        println!("Class: {}", if elf.is_64_bit() { "ELF64" } else { "ELF32" });
+        println!("Machine: {}", elf.machine_name());
+        println!("Type: {}", elf.file_type_name());
+        println!("Entry point: {:#x}", elf.entry_point);
+        println!("Program headers: {}", elf.program_header_count);
+        println!("Sections: {}", elf.section_header_count);
+    }
+
+    if let Some(macho) = &analysis.macho {
+        println!("Architecture: {}", macho.cpu_name());
+        if let Some(count) = macho.architecture_count {
+            println!("Architectures: {count}");
+        } else {
+            println!("File type: {}", macho.file_type_name());
+            if let Some(commands) = macho.n_commands {
+                println!("Load commands: {commands}");
+            }
+        }
+    }
+
+    if let Some(script) = &analysis.script {
+        println!(
+            "Script: {} (detected by {})",
+            script.language,
+            script.detected_by.as_str()
+        );
+        if let Some(interpreter) = &script.interpreter {
+            println!("Interpreter: {interpreter}");
+        }
+    }
+
+    if analysis.indicators.is_empty() {
+        println!("Indicators: none");
+    } else {
+        println!("Indicators ({}):", analysis.indicators.len());
+        for indicator in &analysis.indicators {
+            println!("  [{}] {}", indicator.kind, indicator.description);
+        }
+    }
 }
 
 fn execute_scan(
@@ -245,6 +386,7 @@ fn status(json_output: bool) -> Result<ExitCode> {
                 "signatures": database.len(),
             },
             "detectors": ["signatures"],
+            "file_analysis": true,
             "heuristics": false,
             "real_time_protection": false,
         }))?;
@@ -256,6 +398,7 @@ fn status(json_output: bool) -> Result<ExitCode> {
             database.len()
         );
         println!("Detectors enabled: signatures (SHA-256)");
+        println!("File analysis: available (openav analyze file <path>)");
         println!("Heuristics: not implemented yet");
         println!("Real-time protection: not available");
         println!();

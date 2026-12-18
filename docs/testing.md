@@ -15,7 +15,8 @@ Test coverage by area:
 | core | hex codec, severity ordering, confidence clamping, report aggregation, config validation |
 | scanner | recursive/non-recursive traversal, exclusions, size limits, bounded headers, known SHA-256 vectors, clean files, symlink cycles (Unix), missing paths |
 | signatures | database parsing, EICAR entry lookup, duplicates, malformed digests, unknown directives, version checks |
-| CLI | version/help, status, clean scan, signature match with exit code 1, JSON shape, recursion, exclusions, error exit codes |
+| analyzer | format identification, bounded PE/ELF/Mach-O parsing, truncated and malformed headers, script indicators, entropy |
+| CLI | version/help, status, clean scan, signature match with exit code 1, JSON shape, recursion, exclusions, file analysis, error exit codes |
 
 Tests create fixtures in a unique temporary directory and remove them on
 drop. No live malware is used or required.

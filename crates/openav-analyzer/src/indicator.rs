@@ -1,0 +1,80 @@
+//! Structural characteristics worth surfacing to a detector.
+
+use serde::Serialize;
+
+/// Kind of notable characteristic found during analysis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum IndicatorKind {
+    /// A header claimed a format but could not be parsed safely.
+    MalformedExecutable,
+    /// A PE section is both writable and executable.
+    PeWritableExecutableSection,
+    /// A PE section name matches known packer/protector conventions.
+    PePackedSectionName,
+    /// A PE section has very high entropy, suggesting packing or encryption.
+    PeHighEntropySection,
+    /// The PE entry point lies outside every section.
+    PeEntryPointOutsideSections,
+    /// An ELF loadable segment is both writable and executable.
+    ElfWritableExecutableSegment,
+    /// The ELF stack segment is marked executable.
+    ElfExecutableStack,
+    /// A Mach-O load-command table is inconsistent.
+    MachOMalformed,
+    /// A script contains obfuscation or dynamic-evaluation primitives.
+    ScriptObfuscation,
+    /// A script references risky APIs or interpreters.
+    ScriptSuspiciousApi,
+    /// A script combines download and execution primitives.
+    ScriptDownloadExecute,
+    /// A script contains a long base64-like blob.
+    ScriptEncodedContent,
+}
+
+impl IndicatorKind {
+    /// Stable lowercase identifier used in reports.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MalformedExecutable => "malformed-executable",
+            Self::PeWritableExecutableSection => "pe-writable-executable-section",
+            Self::PePackedSectionName => "pe-packed-section-name",
+            Self::PeHighEntropySection => "pe-high-entropy-section",
+            Self::PeEntryPointOutsideSections => "pe-entry-point-outside-sections",
+            Self::ElfWritableExecutableSegment => "elf-writable-executable-segment",
+            Self::ElfExecutableStack => "elf-executable-stack",
+            Self::MachOMalformed => "macho-malformed",
+            Self::ScriptObfuscation => "script-obfuscation",
+            Self::ScriptSuspiciousApi => "script-suspicious-api",
+            Self::ScriptDownloadExecute => "script-download-execute",
+            Self::ScriptEncodedContent => "script-encoded-content",
+        }
+    }
+}
+
+impl std::fmt::Display for IndicatorKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// One notable characteristic with a human-readable explanation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Indicator {
+    /// Machine-stable category.
+    pub kind: IndicatorKind,
+    /// Why the characteristic was flagged.
+    pub description: String,
+}
+
+impl Indicator {
+    /// Creates an indicator.
+    #[must_use]
+    pub fn new(kind: IndicatorKind, description: impl Into<String>) -> Self {
+        Self {
+            kind,
+            description: description.into(),
+        }
+    }
+}

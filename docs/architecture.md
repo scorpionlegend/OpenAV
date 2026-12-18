@@ -13,7 +13,7 @@ openav-core          (no engine dependencies)
    │     │                          ▲
    │     └──────── openav-scanner ──┘ (only through core::Detector)
    │
-   └── openav-analyzer (Phase 4) ──▶ openav-heuristics (Phase 5)
+   └── openav-analyzer ──▶ openav-heuristics (Phase 5)
 
 openav-cli ──▶ openav-core, openav-scanner, openav-signatures
 ```
@@ -65,6 +65,14 @@ The signature detector uses the SHA-256 digest. Future analyzers use the
 bounded header. Heuristics will consume analyzer output and produce
 `Suspicious` classifications with an explicit score and explanation, never a
 silent "malware" verdict.
+
+## File analysis
+
+`openav-analyzer` inspects a bounded header on demand (`openav analyze file`):
+format identification, entropy, bounds-checked PE/ELF/Mach-O headers, and
+script language and indicator extraction. It reports structural facts and
+indicators, never a malware verdict. Heuristic scoring of those facts is
+Phase 5.
 
 ## Design constraints
 

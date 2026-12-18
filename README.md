@@ -4,10 +4,10 @@ OpenAV is a modular, cross-platform antivirus engine written in Rust. It is
 designed as a reusable engine that applications can embed, with a CLI
 (`openav`) for testing and day-to-day use.
 
-**Status: development preview (Phases 1-3).** OpenAV currently performs
-SHA-256 signature scanning over files and directories. It is **not** a
-substitute for a production antivirus and does not yet claim heuristic or
-behavioral protection.
+**Status: development preview (Phases 1-4).** OpenAV performs SHA-256
+signature scanning over files and directories, plus safe on-demand file
+analysis. It is **not** a substitute for a production antivirus and does not
+yet claim heuristic or behavioral protection.
 
 ## Features
 
@@ -19,8 +19,8 @@ behavioral protection.
 | Exclusion patterns, symlink cycle protection, per-file error recovery | Implemented |
 | Versioned, strictly validated signature databases | Implemented |
 | Signature-based detection with explainable findings | Implemented |
-| CLI: `scan`, `signatures`, `status`, JSON output, exit codes | Implemented |
-| PE / ELF / Mach-O structural analysis | Planned (Phase 4) |
+| CLI: `scan`, `analyze`, `signatures`, `status`, JSON output, exit codes | Implemented |
+| PE / ELF / Mach-O structural analysis | Implemented (`openav analyze file`) |
 | Heuristic scoring and confidence | Planned (Phase 5) |
 | Quarantine, threat history, restoration | Planned (Phase 6) |
 | Real-time / behavioral detection, secure updates | Planned (Phase 7) |
@@ -42,6 +42,10 @@ openav scan directory ./downloads --recursive --exclude "*.tmp"
 
 # Machine-readable output
 openav scan directory ./downloads --recursive --json
+
+# Inspect file structure without executing it
+openav analyze file some-file.exe
+openav analyze file suspicious.ps1 --json
 
 # Database and engine status
 openav signatures info
@@ -81,7 +85,7 @@ OpenAV/
 │   ├── openav-core/      # shared types, errors, Detector trait
 │   ├── openav-scanner/   # traversal, hashing, exclusions, reports
 │   ├── openav-signatures/# signature database + signature detector
-│   ├── openav-analyzer/  # file format analysis (Phase 4)
+│   ├── openav-analyzer/  # PE/ELF/Mach-O and script analysis
 │   ├── openav-heuristics/# heuristic scoring (Phase 5)
 │   └── openav-cli/       # the `openav` binary
 ├── rules/signatures/     # built-in signature database

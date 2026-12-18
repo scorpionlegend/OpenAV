@@ -766,6 +766,7 @@ section:first-of-type { border-top: 0; }
   FOR HUMANS
   ├── Scan a file       openav scan file <path>
   ├── Scan a directory  openav scan directory <path> --recursive
+  ├── Analyze a file    openav analyze file <path>
   ├── Signatures        openav signatures info
   ├── Status            openav status
   └── Docs              docs/architecture.md, docs/security.md
@@ -774,7 +775,7 @@ section:first-of-type { border-top: 0; }
   ├── Engine            openav-core      shared types + Detector trait
   ├── Traversal         openav-scanner   hashing, exclusions, reports
   ├── Signatures        openav-signatures SHA-256 database + matching
-  ├── Analysis          openav-analyzer  PE / ELF / Mach-O   [phase 4]
+  ├── Analysis          openav-analyzer  PE / ELF / Mach-O / scripts
   ├── Heuristics        openav-heuristics weighted rules    [phase 5]
   └── CLI               openav-cli       the `openav` binary
 
@@ -824,7 +825,7 @@ section:first-of-type { border-top: 0; }
 
       <div class="announcement">
         <span class="badge new">New</span>
-        <span>Phases 1-3 shipped: scanner, signature engine, CLI.</span>
+        <span>Phases 1-4 shipped: scanner, signature engine, file analysis, CLI.</span>
         <a href="#status">See status <span aria-hidden="true">→</span></a>
       </div>
 
@@ -838,9 +839,8 @@ section:first-of-type { border-top: 0; }
 
       <p class="hero-copy">
         A modular Rust engine for detecting and identifying malicious files,
-        built to grow into file analysis and heuristics. Reusable by design:
-        the CLI is just one consumer. Built to be embedded, extended, and
-        audited.
+        with safe structural analysis built in. Reusable by design: the CLI is
+        just one consumer. Built to be embedded, extended, and audited.
       </p>
 
       <div class="hero-meta" aria-label="Project metadata">
@@ -956,6 +956,7 @@ section:first-of-type { border-top: 0; }
               <tr><td><code>... <span class="flag">--json</span></code></td><td>Emit a machine-readable report.</td></tr>
               <tr><td><code>... <span class="flag">--verbose</span></code></td><td>Print each file as it is scanned.</td></tr>
               <tr><td><code>openav signatures info</code></td><td>Inspect the loaded signature database.</td></tr>
+              <tr><td><code>openav analyze file &lt;path&gt;</code></td><td>Inspect format, headers, and indicators without executing.</td></tr>
               <tr><td><code>openav status</code></td><td>Engine, platform, and capability status.</td></tr>
             </tbody>
           </table>
@@ -1017,7 +1018,7 @@ section:first-of-type { border-top: 0; }
 │   ├── <span class="node">openav-core</span>       <span class="dim">types · errors · Detector</span>
 │   ├── <span class="node">openav-scanner</span>    <span class="dim">walk · hash · exclude · report</span>
 │   ├── <span class="node">openav-signatures</span> <span class="dim">database · matching</span>
-│   ├── <span class="node">openav-analyzer</span>   <span class="dim">PE · ELF · Mach-O</span>  <span class="dim">[phase 4]</span>
+│   ├── <span class="node">openav-analyzer</span>   <span class="dim">PE · ELF · Mach-O · scripts</span>
 │   ├── <span class="node">openav-heuristics</span> <span class="dim">weighted rules</span>    <span class="dim">[phase 5]</span>
 │   └── <span class="node">openav-cli</span>        <span class="dim">the openav binary</span>
 ├── <span class="node">rules/signatures/</span>  <span class="dim">built-in database</span>
@@ -1098,7 +1099,7 @@ section:first-of-type { border-top: 0; }
           <tr><td class="phase">01</td><td>Workspace, core types, errors, initial CLI</td><td><span class="check">[x]</span> implemented</td></tr>
           <tr><td class="phase">02</td><td>File &amp; recursive directory scanning, SHA-256, reports</td><td><span class="check">[x]</span> implemented</td></tr>
           <tr><td class="phase">03</td><td>Signature format, database, matching, threat identification</td><td><span class="check">[x]</span> implemented</td></tr>
-          <tr><td class="phase">04</td><td>PE / ELF / Mach-O analysis, script inspection</td><td><span class="cross">[ ]</span> planned</td></tr>
+          <tr><td class="phase">04</td><td>PE / ELF / Mach-O analysis, script inspection</td><td><span class="check">[x]</span> implemented</td></tr>
           <tr><td class="phase">05</td><td>Heuristic rules, confidence scoring, explanations</td><td><span class="cross">[ ]</span> planned</td></tr>
           <tr><td class="phase">06</td><td>Threat history, quarantine, restoration</td><td><span class="cross">[ ]</span> planned</td></tr>
           <tr><td class="phase">07</td><td>Real-time &amp; behavioral detection, secure updates</td><td><span class="cross">[ ]</span> planned</td></tr>
@@ -1124,6 +1125,7 @@ section:first-of-type { border-top: 0; }
 <span class="out">Platform: linux x86_64</span>
 <span class="out">Signature database: built-in (rules/signatures/openav.sigdb) (1 signatures)</span>
 <span class="out">Detectors enabled: signatures (SHA-256)</span>
+<span class="out">File analysis: available (openav analyze file &lt;path&gt;)</span>
 <span class="out">Heuristics: not implemented yet</span>
 <span class="out">Real-time protection: not available</span>
 <span class="gap"></span>
