@@ -35,6 +35,7 @@ pub(crate) struct ScanSettings {
     pub max_archive_entry_size: Option<u64>,
     pub max_archive_total_size: Option<u64>,
     pub max_archive_compression_ratio: Option<u64>,
+    pub worker_threads: Option<usize>,
     pub heuristics: Option<bool>,
 }
 

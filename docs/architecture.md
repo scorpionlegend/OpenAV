@@ -51,7 +51,14 @@ openav-cli ──▶ every engine crate above
    errors, duration, and cancellation state.
 
 Cancellation is cooperative: a `ProgressReporter` returns `true` from
-`is_cancelled()` and the scanner stops at the next file or directory boundary.
+`is_cancelled()` and the scanner stops at the next file, hash chunk, or batch
+boundary.
+
+Directory scans process files in bounded batches. Worker threads hash and
+inspect files concurrently while one thread owns the report and reporter;
+outcomes are merged in original order, so results are deterministic
+regardless of thread count. Archive members are expanded inside workers with
+a no-op reporter and merged afterwards.
 
 ## Detection model
 

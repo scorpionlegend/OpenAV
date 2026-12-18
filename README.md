@@ -19,6 +19,7 @@ antivirus.
 | --- | --- |
 | Core engine types, errors, detection model, reports | Implemented |
 | Single-file and recursive directory scanning | Implemented |
+| Parallel directory scanning with deterministic reports | Implemented (`--threads`, 0 = auto) |
 | Archive member scanning (ZIP, TAR, GZIP, TAR.GZ) with bomb limits | Implemented |
 | Streaming SHA-256 hashing with bounded header reads | Implemented |
 | Exclusion patterns, symlink cycle protection, per-file error recovery | Implemented |

@@ -167,6 +167,9 @@ struct DirectoryScanArgs {
     /// Skip files larger than this many bytes
     #[arg(long, value_name = "BYTES")]
     max_file_size: Option<u64>,
+    /// Worker threads for the scan (0 selects available parallelism)
+    #[arg(long, value_name = "N")]
+    threads: Option<usize>,
 }
 
 #[derive(Debug, Args)]
@@ -527,6 +530,9 @@ fn scan_directory(
         ..ScanConfig::default()
     };
     let mut config = file_config.scan_config(base);
+    if let Some(threads) = args.threads.or(file_config.scan.worker_threads) {
+        config.worker_threads = threads;
+    }
     config.scan_archives = file_config.archives_enabled(options.no_archives);
     options.no_heuristics = !file_config.heuristics_enabled(options.no_heuristics);
     options.signatures = file_config.signatures_path(options.signatures.as_deref());

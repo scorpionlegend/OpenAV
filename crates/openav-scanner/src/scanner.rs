@@ -4,16 +4,18 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use openav_core::{
-    Detector, FileScanInput, OpenAvError, Result, ScanConfig, ScanError, ScanReport,
+    Detection, Detector, FileScanInput, OpenAvError, Result, ScanConfig, ScanError, ScanReport,
 };
 use sha2::{Digest, Sha256};
 
 use crate::archive;
 use crate::exclusion::ExclusionSet;
-use crate::progress::ProgressReporter;
+use crate::progress::{NoopReporter, ProgressReporter};
 
 /// Size of the buffer used to stream file contents while hashing.
 pub const READ_BUFFER_SIZE: usize = 64 * 1024;
@@ -26,6 +28,23 @@ pub struct Scanner<'a> {
     config: ScanConfig,
     exclusions: ExclusionSet,
     detectors: Vec<&'a dyn Detector>,
+}
+
+/// Result of scanning one file, independent of report and reporter state.
+#[derive(Debug, Default)]
+struct FileOutcome {
+    path: PathBuf,
+    size: u64,
+    files_scanned: u64,
+    files_skipped: u64,
+    skip_reason: Option<&'static str>,
+    bytes_scanned: u64,
+    archive_entries_scanned: u64,
+    archive_entries_skipped: u64,
+    archive_cancelled: bool,
+    cancelled: bool,
+    detections: Vec<Detection>,
+    errors: Vec<ScanError>,
 }
 
 impl<'a> Scanner<'a> {
@@ -176,6 +195,7 @@ impl<'a> Scanner<'a> {
             }
         };
 
+        let mut batch: Vec<(PathBuf, fs::Metadata)> = Vec::new();
         for entry in entries {
             if reporter.is_cancelled() {
                 report.cancelled = true;
@@ -213,6 +233,7 @@ impl<'a> Scanner<'a> {
                 match fs::metadata(&path) {
                     Ok(target) if target.is_dir() => {
                         if self.config.recursive {
+                            self.flush_batch(&mut batch, report, reporter);
                             self.walk_directory(&path, depth + 1, visited, report, reporter);
                         } else {
                             report.files_skipped += 1;
@@ -224,7 +245,7 @@ impl<'a> Scanner<'a> {
                     }
                     Ok(target) if target.is_file() => {
                         if self.claim_file(&path, visited, report, reporter) {
-                            self.scan_one_file(&path, &target, report, reporter);
+                            self.enqueue_file(&mut batch, path, target, report, reporter);
                         }
                     }
                     Ok(_) => {
@@ -237,6 +258,7 @@ impl<'a> Scanner<'a> {
                 }
             } else if file_type.is_dir() {
                 if self.config.recursive {
+                    self.flush_batch(&mut batch, report, reporter);
                     self.walk_directory(&path, depth + 1, visited, report, reporter);
                 } else {
                     report.files_skipped += 1;
@@ -249,7 +271,7 @@ impl<'a> Scanner<'a> {
                 match entry.metadata() {
                     Ok(metadata) => {
                         if self.claim_file(&path, visited, report, reporter) {
-                            self.scan_one_file(&path, &metadata, report, reporter);
+                            self.enqueue_file(&mut batch, path, metadata, report, reporter);
                         }
                     }
                     Err(error) => {
@@ -261,6 +283,7 @@ impl<'a> Scanner<'a> {
                 reporter.on_file_skipped(&path, "not a regular file");
             }
         }
+        self.flush_batch(&mut batch, report, reporter);
     }
 
     /// Tracks canonical file paths while following links so the same target
@@ -293,30 +316,39 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    fn scan_one_file(
+    /// Scans one file and returns its result without touching the report.
+    ///
+    /// Archive members are expanded with a no-op reporter: their detections,
+    /// errors, and counters are collected in the outcome and merged by the
+    /// caller, keeping reporting on one thread even during parallel scans.
+    fn scan_file_outcome(
         &self,
         path: &Path,
         metadata: &fs::Metadata,
-        report: &mut ScanReport,
         reporter: &mut dyn ProgressReporter,
-    ) {
-        let size = metadata.len();
+    ) -> FileOutcome {
+        let mut outcome = FileOutcome {
+            path: path.to_path_buf(),
+            size: metadata.len(),
+            ..FileOutcome::default()
+        };
+
         if let Some(limit) = self.config.max_file_size
-            && size > limit
+            && outcome.size > limit
         {
-            report.files_skipped += 1;
-            reporter.on_file_skipped(path, "larger than configured maximum file size");
-            return;
+            outcome.files_skipped = 1;
+            outcome.skip_reason = Some("larger than configured maximum file size");
+            return outcome;
         }
 
         match hash_file(path, self.config.header_size_limit, &*reporter) {
             Ok((bytes_read, sha256, header)) => {
-                report.files_scanned += 1;
-                report.bytes_scanned += bytes_read;
+                outcome.files_scanned = 1;
+                outcome.bytes_scanned = bytes_read;
 
                 let input = FileScanInput {
                     path,
-                    size,
+                    size: outcome.size,
                     sha256,
                     header: &header,
                 };
@@ -326,31 +358,180 @@ impl<'a> Scanner<'a> {
                         if detection.location.is_none() {
                             detection.location = Some(path.display().to_string());
                         }
-                        reporter.on_detection(&detection);
-                        report.detections.push(detection);
+                        outcome.detections.push(detection);
                     }
                 }
 
-                if self.config.scan_archives
-                    && let Some(outcome) =
-                        archive::scan(path, &header, &self.config, &self.detectors, reporter)
-                {
-                    report.archive_entries_scanned += outcome.entries_scanned;
-                    report.archive_entries_skipped += outcome.entries_skipped;
-                    report.bytes_scanned += outcome.bytes_scanned;
-                    report.detections.extend(outcome.detections);
-                    report.errors.extend(outcome.errors);
-                    report.cancelled |= outcome.cancelled;
+                if self.config.scan_archives {
+                    let mut noop = NoopReporter;
+                    if let Some(archive_outcome) =
+                        archive::scan(path, &header, &self.config, &self.detectors, &mut noop)
+                    {
+                        outcome.archive_entries_scanned = archive_outcome.entries_scanned;
+                        outcome.archive_entries_skipped = archive_outcome.entries_skipped;
+                        outcome.bytes_scanned += archive_outcome.bytes_scanned;
+                        outcome.detections.extend(archive_outcome.detections);
+                        outcome.errors.extend(archive_outcome.errors);
+                        outcome.archive_cancelled = archive_outcome.cancelled;
+                    }
                 }
-
-                reporter.on_file_scanned(path, size);
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {
-                report.cancelled = true;
+                outcome.cancelled = true;
             }
             Err(error) => {
-                self.record_error(path, &error.to_string(), report, reporter);
+                outcome.errors.push(ScanError::new(
+                    path.display().to_string(),
+                    error.to_string(),
+                ));
             }
+        }
+
+        outcome
+    }
+
+    /// Merges a file outcome into the report and emits progress events.
+    fn merge_outcome(
+        &self,
+        outcome: FileOutcome,
+        report: &mut ScanReport,
+        reporter: &mut dyn ProgressReporter,
+    ) {
+        if let Some(reason) = outcome.skip_reason {
+            report.files_skipped += outcome.files_skipped;
+            reporter.on_file_skipped(&outcome.path, reason);
+            return;
+        }
+        if outcome.cancelled {
+            report.cancelled = true;
+            return;
+        }
+
+        report.files_scanned += outcome.files_scanned;
+        report.files_skipped += outcome.files_skipped;
+        report.bytes_scanned += outcome.bytes_scanned;
+        report.archive_entries_scanned += outcome.archive_entries_scanned;
+        report.archive_entries_skipped += outcome.archive_entries_skipped;
+        report.cancelled |= outcome.archive_cancelled;
+
+        for error in &outcome.errors {
+            reporter.on_error(Path::new(&error.path), &error.message);
+        }
+        report.errors.extend(outcome.errors);
+
+        for detection in &outcome.detections {
+            reporter.on_detection(detection);
+        }
+        report.detections.extend(outcome.detections);
+
+        if outcome.files_scanned > 0 {
+            reporter.on_file_scanned(&outcome.path, outcome.size);
+        }
+    }
+
+    /// Scans one file and merges it immediately (sequential path).
+    fn scan_one_file(
+        &self,
+        path: &Path,
+        metadata: &fs::Metadata,
+        report: &mut ScanReport,
+        reporter: &mut dyn ProgressReporter,
+    ) {
+        let outcome = self.scan_file_outcome(path, metadata, reporter);
+        self.merge_outcome(outcome, report, reporter);
+    }
+
+    /// Number of worker threads for a directory scan.
+    fn worker_count(&self) -> usize {
+        let requested = if self.config.worker_threads == 0 {
+            std::thread::available_parallelism().map_or(1, |value| value.get())
+        } else {
+            self.config.worker_threads
+        };
+        requested.clamp(1, 64)
+    }
+
+    fn batch_size(&self) -> usize {
+        (self.worker_count() * 8).clamp(8, 256)
+    }
+
+    /// Adds a file to the pending batch and flushes it when full.
+    fn enqueue_file(
+        &self,
+        batch: &mut Vec<(PathBuf, fs::Metadata)>,
+        path: PathBuf,
+        metadata: fs::Metadata,
+        report: &mut ScanReport,
+        reporter: &mut dyn ProgressReporter,
+    ) {
+        batch.push((path, metadata));
+        if batch.len() >= self.batch_size() {
+            self.flush_batch(batch, report, reporter);
+        }
+    }
+
+    /// Scans a batch sequentially or across worker threads.
+    ///
+    /// Workers never touch the report or reporter: they return outcomes that
+    /// are merged in original order on the calling thread, so results are
+    /// deterministic regardless of thread count.
+    fn flush_batch(
+        &self,
+        batch: &mut Vec<(PathBuf, fs::Metadata)>,
+        report: &mut ScanReport,
+        reporter: &mut dyn ProgressReporter,
+    ) {
+        if batch.is_empty() {
+            return;
+        }
+        if reporter.is_cancelled() {
+            report.cancelled = true;
+            batch.clear();
+            return;
+        }
+
+        let workers = self.worker_count().min(batch.len());
+        if workers <= 1 {
+            for (path, metadata) in batch.drain(..) {
+                if reporter.is_cancelled() {
+                    report.cancelled = true;
+                    break;
+                }
+                let outcome = self.scan_file_outcome(&path, &metadata, reporter);
+                self.merge_outcome(outcome, report, reporter);
+            }
+            return;
+        }
+
+        let items: Vec<(PathBuf, fs::Metadata)> = std::mem::take(batch);
+        let results: Mutex<Vec<(usize, FileOutcome)>> = Mutex::new(Vec::with_capacity(items.len()));
+        let next = AtomicUsize::new(0);
+
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    let mut noop = NoopReporter;
+                    loop {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some((path, metadata)) = items.get(index) else {
+                            break;
+                        };
+                        let outcome = self.scan_file_outcome(path, metadata, &mut noop);
+                        results
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .push((index, outcome));
+                    }
+                });
+            }
+        });
+
+        let mut outcomes = results
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        outcomes.sort_by_key(|(index, _)| *index);
+        for (_, outcome) in outcomes {
+            self.merge_outcome(outcome, report, reporter);
         }
     }
 
@@ -528,6 +709,97 @@ mod tests {
         assert_eq!(report.detections[0].threat_name, "Test.Marker");
         assert!(report.detections[0].location.is_some());
         assert_eq!(report.bytes_scanned, 5 + 15 + 3);
+    }
+
+    #[test]
+    fn parallel_scan_matches_sequential() {
+        let dir = TempDir::new("parallel");
+        for index in 0..40u32 {
+            let content = if index % 10 == 0 {
+                b"MALWARE parallel".to_vec()
+            } else {
+                format!("clean {index}").into_bytes()
+            };
+            dir.write(&format!("group{}/file{index}.bin", index % 4), &content);
+        }
+
+        let detector = MarkerDetector::default();
+        let mut sequential = Scanner::new(ScanConfig {
+            worker_threads: 1,
+            ..ScanConfig::default()
+        })
+        .unwrap();
+        sequential.add_detector(&detector);
+        let mut parallel = Scanner::new(ScanConfig {
+            worker_threads: 4,
+            ..ScanConfig::default()
+        })
+        .unwrap();
+        parallel.add_detector(&detector);
+
+        let first = sequential
+            .scan_directory(dir.path(), &mut NoopReporter)
+            .unwrap();
+        let second = parallel
+            .scan_directory(dir.path(), &mut NoopReporter)
+            .unwrap();
+
+        assert_eq!(first.files_scanned, second.files_scanned);
+        assert_eq!(first.files_skipped, second.files_skipped);
+        assert_eq!(first.bytes_scanned, second.bytes_scanned);
+        assert_eq!(first.detections.len(), second.detections.len());
+        assert_eq!(first.errors.len(), second.errors.len());
+
+        let mut first_names: Vec<_> = first
+            .detections
+            .iter()
+            .map(|detection| detection.location.clone().unwrap())
+            .collect();
+        first_names.sort();
+        let mut second_names: Vec<_> = second
+            .detections
+            .iter()
+            .map(|detection| detection.location.clone().unwrap())
+            .collect();
+        second_names.sort();
+        assert_eq!(first_names, second_names);
+    }
+
+    #[test]
+    fn parallel_scan_expands_archives() {
+        let dir = TempDir::new("parallel-archive");
+        let archive = dir.path().join("sample.zip");
+        write_zip(&archive, &[("malware.bin", b"MALWARE inside")]);
+        for index in 0..10 {
+            dir.write(&format!("clean{index}.txt"), b"clean");
+        }
+
+        let detector = MarkerDetector::default();
+        let mut scanner = Scanner::new(ScanConfig {
+            worker_threads: 4,
+            ..ScanConfig::default()
+        })
+        .unwrap();
+        scanner.add_detector(&detector);
+        let report = scanner
+            .scan_directory(dir.path(), &mut NoopReporter)
+            .unwrap();
+
+        assert_eq!(report.archive_entries_scanned, 1);
+        assert_eq!(report.detections.len(), 1);
+    }
+
+    #[test]
+    fn worker_count_is_clamped() {
+        let scanner = Scanner::new(ScanConfig {
+            worker_threads: 10_000,
+            ..ScanConfig::default()
+        })
+        .unwrap();
+        assert_eq!(scanner.worker_count(), 64);
+
+        let scanner = Scanner::new(ScanConfig::default()).unwrap();
+        assert!(scanner.worker_count() >= 1);
     }
 
     #[test]

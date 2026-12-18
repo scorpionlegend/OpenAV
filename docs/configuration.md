@@ -17,6 +17,7 @@ max_archive_entries = 1000
 max_archive_entry_size = 67108864
 max_archive_total_size = 268435456
 max_archive_compression_ratio = 1000
+worker_threads = 0
 heuristics = true
 
 [signatures]
