@@ -71,10 +71,9 @@ Adversaries and hazards:
 - Quarantine contents are not encrypted at rest; protection relies on
   per-user filesystem permissions (0700/0600 on Unix, user-profile ACLs on
   Windows). Concurrent processes are not coordinated with a lock file.
-- Definition updates can be verified and installed from a local directory;
-  an HTTPS source, hosted update channel, and key rotation are not
-  implemented. Scans still use the built-in database unless `--signatures`
-  points elsewhere.
+- Definition updates support directory and HTTP(S) sources with multi-key
+  trust files, but no hosted update channel is provided and key distribution
+  is manual. Scans use the installed database when `--data-dir` is passed.
 - Monitoring is advisory: filesystem watching and process polling do not
   block opens, execution, or process starts. There is no kernel driver, and
   very short-lived processes can be missed between polls.

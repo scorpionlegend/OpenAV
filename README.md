@@ -31,7 +31,7 @@ antivirus.
 | Quarantine, threat history, restoration | Implemented (verified, explicit actions) |
 | Real-time filesystem monitoring | Implemented (`openav watch`) |
 | Process monitoring with behavioral scoring | Implemented (`openav monitor`, advisory, polling) |
-| Signed definition updates with rollback | Implemented (`openav update`, directory source) |
+| Signed definition updates with rollback | Implemented (`openav update`, directory + HTTP(S) sources, multi-key trust) |
 | On-access protection / kernel enforcement | Planned |
 
 ## Quick start
@@ -74,6 +74,7 @@ openav monitor
 # Verify and install a signed signature database update
 openav update check --source ./update --public-key ./trusted.pub
 openav update apply --source ./update --public-key ./trusted.pub
+# --source also accepts an https:// base URL
 openav update status
 
 # Database and engine status
@@ -162,8 +163,10 @@ for detection in &report.detections {
   processes; behavioral findings are advisory and block nothing.
 - Real-time monitoring reacts to filesystem events; it is not on-access
   blocking protection and there is no kernel driver.
-- Definition updates are verified and installed locally, but an HTTPS
-  transport, hosted update channel, and key rotation are not wired up yet.
+- Definition updates support directory and HTTP(S) sources with multi-key
+  trust files, but no hosted update channel is provided and trusting a key
+  is a manual step. Scans use an installed database when `--data-dir` is
+  passed.
 - No real-time protection is provided.
 
 See [docs/security.md](docs/security.md) for the full threat model.

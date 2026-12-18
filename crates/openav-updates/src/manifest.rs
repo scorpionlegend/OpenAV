@@ -1,10 +1,12 @@
 //! Signed update manifests.
 
+use std::fs;
 use std::path::{Component, Path};
 
-use ed25519_dalek::{Signature, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use openav_core::{OpenAvError, Result};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 /// Manifest schema understood by this crate.
 pub const MANIFEST_SCHEMA: u32 = 1;
@@ -114,32 +116,111 @@ impl UpdateManifest {
         .into_bytes()
     }
 
-    /// Verifies the manifest signature against a trusted public key.
+    /// Verifies the manifest signature against any trusted public key.
+    ///
+    /// Supports key rotation: a trust file can contain the current and the
+    /// next key while a transition is in progress.
     ///
     /// # Errors
     ///
-    /// Returns [`OpenAvError::Update`] when the shape is invalid or the
-    /// signature does not verify.
-    pub fn verify(&self, public_key: &VerifyingKey) -> Result<()> {
+    /// Returns [`OpenAvError::Update`] when the shape is invalid, no keys are
+    /// given, or no key verifies the signature.
+    pub fn verify(&self, public_keys: &[VerifyingKey]) -> Result<()> {
         self.validate_shape()?;
+        if public_keys.is_empty() {
+            return Err(update_error("no trusted public keys provided"));
+        }
         let signature_bytes = openav_core::hex::decode_exact::<64>(&self.signature)
             .ok_or_else(|| update_error("manifest signature must be 128 hex characters"))?;
         let signature = Signature::from_bytes(&signature_bytes);
-        public_key
-            .verify_strict(&self.signing_payload(), &signature)
-            .map_err(|_| update_error("update manifest signature is invalid"))
+        let payload = self.signing_payload();
+        if public_keys
+            .iter()
+            .any(|key| key.verify_strict(&payload, &signature).is_ok())
+        {
+            Ok(())
+        } else {
+            Err(update_error("update manifest signature is invalid"))
+        }
+    }
+
+    /// Writes the manifest as pretty JSON, replacing `path` atomically.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the manifest is invalid or cannot be written.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        self.validate_shape()?;
+        let encoded = serde_json::to_vec_pretty(self)
+            .map_err(|error| update_error(format!("could not encode update manifest: {error}")))?;
+        let temp = path.with_extension("json.tmp");
+        fs::write(&temp, encoded)?;
+        if let Err(error) = fs::rename(&temp, path) {
+            if path.exists() {
+                fs::remove_file(path)?;
+                fs::rename(&temp, path)?;
+            } else {
+                return Err(error.into());
+            }
+        }
+        Ok(())
     }
 }
 
-/// Parses an Ed25519 public key from hexadecimal text.
+/// Builds and signs a manifest for `database_bytes`.
 ///
-/// Blank lines and lines starting with `#` are ignored; the first remaining
-/// line must be exactly 64 hexadecimal characters.
+/// # Errors
+///
+/// Returns an error when the version or file name is invalid.
+pub fn sign_manifest(
+    signing_key: &SigningKey,
+    database_version: &str,
+    file_name: &str,
+    database_bytes: &[u8],
+) -> Result<UpdateManifest> {
+    let mut manifest = UpdateManifest {
+        schema: MANIFEST_SCHEMA,
+        database_version: database_version.to_string(),
+        file: file_name.to_string(),
+        size: database_bytes.len() as u64,
+        sha256: openav_core::hex::encode(Sha256::digest(database_bytes).as_ref()),
+        signature: String::new(),
+    };
+    let signature = signing_key.sign(&manifest.signing_payload());
+    manifest.signature = openav_core::hex::encode(&signature.to_bytes());
+    manifest.validate_shape()?;
+    Ok(manifest)
+}
+
+/// Parses an Ed25519 private key from hexadecimal text.
 ///
 /// # Errors
 ///
 /// Returns [`OpenAvError::Update`] when no key is present or it is invalid.
-pub fn parse_public_key(text: &str) -> Result<VerifyingKey> {
+pub fn parse_signing_key(text: &str) -> Result<SigningKey> {
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let bytes = openav_core::hex::decode_exact::<32>(line)
+            .ok_or_else(|| update_error("private key must be 64 hex characters"))?;
+        return Ok(SigningKey::from_bytes(&bytes));
+    }
+    Err(update_error("private key file contains no key"))
+}
+
+/// Parses Ed25519 public keys from hexadecimal text.
+///
+/// Blank lines and lines starting with `#` are ignored. Every remaining line
+/// must be exactly 64 hexadecimal characters. Multiple keys are allowed so a
+/// trust file can carry both the active and a rotation key.
+///
+/// # Errors
+///
+/// Returns [`OpenAvError::Update`] when no key is present or one is invalid.
+pub fn parse_public_keys(text: &str) -> Result<Vec<VerifyingKey>> {
+    let mut keys = Vec::new();
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -147,14 +228,27 @@ pub fn parse_public_key(text: &str) -> Result<VerifyingKey> {
         }
         let bytes = openav_core::hex::decode_exact::<32>(line)
             .ok_or_else(|| update_error("public key must be 64 hex characters"))?;
-        return VerifyingKey::from_bytes(&bytes)
-            .map_err(|error| update_error(format!("invalid public key: {error}")));
+        let key = VerifyingKey::from_bytes(&bytes)
+            .map_err(|error| update_error(format!("invalid public key: {error}")))?;
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
     }
-    Err(update_error("public key file is empty"))
+    if keys.is_empty() {
+        return Err(update_error("public key file contains no keys"));
+    }
+    Ok(keys)
 }
 
 /// Accepts only a plain file name: no separators, drive letters, or `..`.
-pub(crate) fn validate_file_name(name: &str) -> Result<()> {
+///
+/// This guard runs before a manifest-supplied name is joined to a directory.
+///
+/// # Errors
+///
+/// Returns [`OpenAvError::Update`] for empty, oversized, control-containing,
+/// or path-like names.
+pub fn validate_file_name(name: &str) -> Result<()> {
     if name.is_empty() || name.len() > MAX_FILE_NAME_LENGTH {
         return Err(update_error("manifest file name is empty or too long"));
     }
@@ -200,7 +294,7 @@ fn update_error(reason: impl Into<String>) -> OpenAvError {
 mod tests {
     use ed25519_dalek::{Signer, SigningKey};
 
-    use super::{UpdateManifest, parse_public_key};
+    use super::{UpdateManifest, parse_public_keys, parse_signing_key, sign_manifest};
 
     fn signing_key() -> SigningKey {
         SigningKey::from_bytes(&[7u8; 32])
@@ -226,14 +320,25 @@ mod tests {
     #[test]
     fn verifies_valid_signature() {
         let manifest = signed(manifest());
-        manifest.verify(&signing_key().verifying_key()).unwrap();
+        manifest.verify(&[signing_key().verifying_key()]).unwrap();
+    }
+
+    #[test]
+    fn verifies_against_any_trusted_key() {
+        let manifest = signed(manifest());
+        let other = SigningKey::from_bytes(&[9u8; 32]).verifying_key();
+        manifest
+            .verify(&[other, signing_key().verifying_key()])
+            .unwrap();
     }
 
     #[test]
     fn rejects_tampered_manifest() {
         let mut manifest = signed(manifest());
         manifest.size += 1;
-        let error = manifest.verify(&signing_key().verifying_key()).unwrap_err();
+        let error = manifest
+            .verify(&[signing_key().verifying_key()])
+            .unwrap_err();
         assert!(error.to_string().contains("signature"));
     }
 
@@ -241,7 +346,14 @@ mod tests {
     fn rejects_wrong_key() {
         let manifest = signed(manifest());
         let other = SigningKey::from_bytes(&[9u8; 32]);
-        assert!(manifest.verify(&other.verifying_key()).is_err());
+        assert!(manifest.verify(&[other.verifying_key()]).is_err());
+    }
+
+    #[test]
+    fn rejects_empty_key_set() {
+        let manifest = signed(manifest());
+        let error = manifest.verify(&[]).unwrap_err();
+        assert!(error.to_string().contains("no trusted public keys"));
     }
 
     #[test]
@@ -277,11 +389,41 @@ mod tests {
     }
 
     #[test]
+    fn signs_manifest_for_database_bytes() {
+        let database = b"openav-sigdb 2\n";
+        let manifest =
+            sign_manifest(&signing_key(), "2026.05.01", "openav.sigdb", database).unwrap();
+        manifest.verify(&[signing_key().verifying_key()]).unwrap();
+        assert_eq!(manifest.size, database.len() as u64);
+        assert_eq!(manifest.sha256.len(), 64);
+        assert_eq!(manifest.database_version, "2026.05.01");
+    }
+
+    #[test]
+    fn parses_private_key_hex() {
+        let key = signing_key();
+        let text = openav_core::hex::encode(key.as_bytes());
+        let parsed = parse_signing_key(&format!("# key\n{text}\n")).unwrap();
+        assert_eq!(parsed.verifying_key(), key.verifying_key());
+
+        assert!(parse_signing_key("# no key\n").is_err());
+        assert!(parse_signing_key("zz").is_err());
+    }
+
+    #[test]
     fn parses_public_key_text() {
-        let key = openav_core::hex::encode(signing_key().verifying_key().as_bytes());
-        let parsed = parse_public_key(&format!("# trusted key\n{key}\n")).unwrap();
-        assert_eq!(parsed, signing_key().verifying_key());
-        assert!(parse_public_key("# only comments\n").is_err());
-        assert!(parse_public_key("zz").is_err());
+        let first = openav_core::hex::encode(signing_key().verifying_key().as_bytes());
+        let second = openav_core::hex::encode(
+            SigningKey::from_bytes(&[9u8; 32])
+                .verifying_key()
+                .as_bytes(),
+        );
+        let parsed =
+            parse_public_keys(&format!("# trusted keys\n{first}\n{second}\n{first}\n")).unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0], signing_key().verifying_key());
+
+        assert!(parse_public_keys("# only comments\n").is_err());
+        assert!(parse_public_keys("zz").is_err());
     }
 }

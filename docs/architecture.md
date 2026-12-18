@@ -118,12 +118,13 @@ rule weights are intentionally conservative.
 ## Definition updates
 
 `openav-updates` verifies Ed25519-signed manifests covering the database
-version, file name, size, and SHA-256 digest. The caller supplies the trusted
-public key. Database bytes must match the signed size and digest and pass the
+version, file name, size, and SHA-256 digest. Trust files may contain several
+public keys, so a rotation key can be trusted before the old one is removed.
+Database bytes must match the signed size and digest and pass the
 signature-database validator before an atomic install; the previous
 generation is retained for rollback. `UpdateSource` abstracts transport, with
-a directory source implemented for offline updates and mirrors. An HTTPS
-source and hosted update channel are transport integrations on the same
+directory and HTTP(S) sources implemented (HTTPS is required except for
+loopback testing). A hosted update channel is deployment work on the same
 verified pipeline.
 
 ## Design constraints

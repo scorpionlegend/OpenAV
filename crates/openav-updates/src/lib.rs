@@ -23,13 +23,19 @@
 //! implemented for offline and mirror-style updates; an HTTPS source is a
 //! transport integration on top of the same verified pipeline.
 
+pub mod http;
 pub mod install;
+pub mod keygen;
 pub mod manifest;
 pub mod source;
 
+pub use http::HttpSource;
 pub use install::{
     CURRENT_DATABASE, PREVIOUS_DATABASE, STATE_FILE, UpdateCheck, UpdateState, apply_update,
     check_update, installed_state, rollback,
 };
-pub use manifest::{MANIFEST_SCHEMA, UpdateManifest, parse_public_key};
+pub use keygen::{GeneratedKeys, generate_keypair};
+pub use manifest::{
+    MANIFEST_SCHEMA, UpdateManifest, parse_public_keys, parse_signing_key, sign_manifest,
+};
 pub use source::{DirectorySource, UpdateSource};

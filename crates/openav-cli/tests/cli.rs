@@ -721,10 +721,12 @@ fn publish_update(
 }
 
 fn write_public_key(dir: &TempDir, signing_key: &SigningKey) -> PathBuf {
+    let decoy = SigningKey::from_bytes(&[9u8; 32]);
     dir.write(
         "trusted.pub",
         format!(
-            "# test key\n{}\n",
+            "# test keys: first is a decoy, second is trusted\n{}\n{}\n",
+            openav_core::hex::encode(decoy.verifying_key().as_bytes()),
             openav_core::hex::encode(signing_key.verifying_key().as_bytes())
         )
         .as_bytes(),
@@ -886,4 +888,77 @@ fn monitor_runs_for_a_bounded_duration() {
         assert!(value["detection"]["threat_name"].is_string());
         assert!(value["process"]["pid"].is_number());
     }
+}
+
+#[test]
+fn update_keygen_writes_key_pair() {
+    let dir = TempDir::new("update-keygen");
+    let output_dir = dir.path().join("keys");
+    let output = run([
+        "update",
+        "keygen",
+        "--output",
+        output_dir.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    let value = json(&output);
+    assert!(Path::new(value["private_key"].as_str().unwrap()).is_file());
+    assert!(Path::new(value["public_key"].as_str().unwrap()).is_file());
+    assert_eq!(value["public_key_hex"].as_str().unwrap().len(), 64);
+}
+
+#[test]
+fn signed_update_channel_round_trip() {
+    let dir = TempDir::new("update-channel");
+    let keys = dir.path().join("keys");
+    let keygen = run([
+        "update",
+        "keygen",
+        "--output",
+        keys.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(keygen.status.success(), "stderr: {}", stderr(&keygen));
+    let key_value = json(&keygen);
+    let public_key = PathBuf::from(key_value["public_key"].as_str().unwrap());
+    let private_key = PathBuf::from(key_value["private_key"].as_str().unwrap());
+
+    let channel = dir.path().join("channel");
+    fs::create_dir_all(&channel).unwrap();
+    let database_text = format!(
+        "openav-sigdb 2\nname Signed Channel\nsha256 {} high malware internal mit Signed.Threat\n",
+        "ab".repeat(32)
+    );
+    fs::write(channel.join("openav.sigdb"), &database_text).unwrap();
+
+    let signed = run([
+        "update",
+        "sign",
+        "--source",
+        channel.to_str().unwrap(),
+        "--private-key",
+        private_key.to_str().unwrap(),
+        "--version",
+        "2026.06.01",
+        "--json",
+    ]);
+    assert!(signed.status.success(), "stderr: {}", stderr(&signed));
+    assert!(channel.join("manifest.json").is_file());
+
+    let data_dir = dir.path().join("data");
+    let applied = run([
+        "update",
+        "apply",
+        "--source",
+        channel.to_str().unwrap(),
+        "--public-key",
+        public_key.to_str().unwrap(),
+        "--data-dir",
+        data_dir.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(applied.status.success(), "stderr: {}", stderr(&applied));
+    assert_eq!(json(&applied)["version"], "2026.06.01");
 }

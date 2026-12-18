@@ -94,11 +94,11 @@ pub fn installed_state(signatures_dir: &Path) -> Result<Option<UpdateState>> {
 /// signature is invalid, or installed state is inconsistent.
 pub fn check_update(
     source: &dyn UpdateSource,
-    public_key: &VerifyingKey,
+    public_keys: &[VerifyingKey],
     signatures_dir: &Path,
 ) -> Result<UpdateCheck> {
     let manifest = UpdateManifest::parse(&source.read_manifest()?)?;
-    manifest.verify(public_key)?;
+    manifest.verify(public_keys)?;
     let installed_version = installed_state(signatures_dir)?.map(|state| state.version);
     let is_newer = installed_version
         .as_deref()
@@ -120,11 +120,11 @@ pub fn check_update(
 /// validation failures, and I/O errors when writing.
 pub fn apply_update(
     source: &dyn UpdateSource,
-    public_key: &VerifyingKey,
+    public_keys: &[VerifyingKey],
     signatures_dir: &Path,
 ) -> Result<UpdateState> {
     let manifest = UpdateManifest::parse(&source.read_manifest()?)?;
-    manifest.verify(public_key)?;
+    manifest.verify(public_keys)?;
 
     // The manifest is trusted at this point, but the source still bounds the
     // read by the declared size limits.
@@ -355,21 +355,21 @@ sha256 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb high mal
         let source_v1 = publish(&dir, "2026.01.01", DATABASE_V1);
         assert!(installed_state(&signatures).unwrap().is_none());
 
-        let check = check_update(&source_v1, &key, &signatures).unwrap();
+        let check = check_update(&source_v1, std::slice::from_ref(&key), &signatures).unwrap();
         assert!(check.is_newer);
         assert_eq!(check.installed_version, None);
 
-        let state = apply_update(&source_v1, &key, &signatures).unwrap();
+        let state = apply_update(&source_v1, std::slice::from_ref(&key), &signatures).unwrap();
         assert_eq!(state.version, "2026.01.01");
         assert_eq!(state.database_name, "Test Database v1");
         assert!(signatures.join(CURRENT_DATABASE).is_file());
         assert!(signatures.join(STATE_FILE).is_file());
 
-        let check = check_update(&source_v1, &key, &signatures).unwrap();
+        let check = check_update(&source_v1, std::slice::from_ref(&key), &signatures).unwrap();
         assert!(!check.is_newer);
 
         let source_v2 = publish(&dir, "2026.02.01", DATABASE_V2);
-        let state = apply_update(&source_v2, &key, &signatures).unwrap();
+        let state = apply_update(&source_v2, std::slice::from_ref(&key), &signatures).unwrap();
         assert_eq!(state.version, "2026.02.01");
 
         let rolled_back = rollback(&signatures).unwrap();
@@ -395,7 +395,7 @@ sha256 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb high mal
         )
         .unwrap();
 
-        let error = apply_update(&source, &key, &signatures).unwrap_err();
+        let error = apply_update(&source, std::slice::from_ref(&key), &signatures).unwrap_err();
         assert!(error.to_string().contains("signature"));
         assert!(!signatures.join(CURRENT_DATABASE).exists());
     }
@@ -412,7 +412,7 @@ sha256 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb high mal
             DATABASE_V1.replace("Test.One", "Test.Ome").as_bytes(),
         );
 
-        let error = apply_update(&source, &key, &signatures).unwrap_err();
+        let error = apply_update(&source, std::slice::from_ref(&key), &signatures).unwrap_err();
         assert!(error.to_string().contains("SHA-256"));
     }
 
@@ -422,7 +422,7 @@ sha256 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb high mal
         let signatures = dir.path().join("signatures");
         let source = publish(&dir, "2026.01.01", DATABASE_V1);
         let other = SigningKey::from_bytes(&[9u8; 32]);
-        assert!(apply_update(&source, &other.verifying_key(), &signatures).is_err());
+        assert!(apply_update(&source, &[other.verifying_key()], &signatures).is_err());
     }
 
     #[test]
@@ -431,7 +431,7 @@ sha256 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb high mal
         let signatures = dir.path().join("signatures");
         let key = signing_key().verifying_key();
         let source = publish(&dir, "2026.01.01", DATABASE_V1);
-        apply_update(&source, &key, &signatures).unwrap();
+        apply_update(&source, std::slice::from_ref(&key), &signatures).unwrap();
 
         fs::write(signatures.join(CURRENT_DATABASE), b"tampered").unwrap();
         let error = installed_state(&signatures).unwrap_err();
