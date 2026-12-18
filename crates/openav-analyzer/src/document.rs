@@ -87,7 +87,7 @@ pub(crate) fn analyze_ole(header: &[u8]) -> Vec<Indicator> {
 fn utf16le_text(haystack: &[u8]) -> String {
     let mut text = String::new();
     let mut run: Vec<u16> = Vec::new();
-    for pair in haystack.chunks_exact(2) {
+    for pair in haystack.as_chunks::<2>().0 {
         let unit = u16::from_le_bytes([pair[0], pair[1]]);
         if (0x20..0x7f).contains(&unit) {
             run.push(unit);
