@@ -148,3 +148,35 @@ pub(crate) fn macho_fat(architectures: u32) -> Vec<u8> {
     data[4..8].copy_from_slice(&architectures.to_be_bytes());
     data
 }
+
+/// A PE with one import library (`KERNEL32.dll`) importing `VirtualAllocEx`,
+/// stored in the existing `.data` section.
+pub(crate) fn pe_with_suspicious_import() -> Vec<u8> {
+    let mut data = pe_executable();
+    let optional = PE_OFFSET + 24;
+
+    // NumberOfRvaAndSizes plus the import directory entry (index 1).
+    data[optional + 108..optional + 112].copy_from_slice(&16u32.to_le_bytes());
+    let import_directory = optional + 112 + 8;
+    data[import_directory..import_directory + 4].copy_from_slice(&0x2000u32.to_le_bytes());
+    data[import_directory + 4..import_directory + 8].copy_from_slice(&0x80u32.to_le_bytes());
+
+    let base = PE_RAW_BASE + PE_RAW_SIZE;
+    data[base..base + 0x80].fill(0);
+
+    let write_u32 = |data: &mut [u8], offset: usize, value: u32| {
+        data[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    };
+    // Import descriptor: OriginalFirstThunk, Name, FirstThunk.
+    write_u32(&mut data, base, 0x2028);
+    write_u32(&mut data, base + 12, 0x2048);
+    write_u32(&mut data, base + 16, 0x2038);
+    // Lookup table and IAT, one entry each plus terminators.
+    data[base + 0x28..base + 0x30].copy_from_slice(&0x2060u64.to_le_bytes());
+    data[base + 0x38..base + 0x40].copy_from_slice(&0x2060u64.to_le_bytes());
+    // DLL name and hint/name entry.
+    data[base + 0x48..base + 0x55].copy_from_slice(b"KERNEL32.dll\0");
+    data[base + 0x62..base + 0x71].copy_from_slice(b"VirtualAllocEx\0");
+
+    data
+}

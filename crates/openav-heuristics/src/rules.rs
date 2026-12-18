@@ -97,6 +97,12 @@ pub fn default_rules() -> Vec<HeuristicRule> {
             RuleCondition::Indicator(Kind::PeEntryPointOutsideSections),
         ),
         HeuristicRule::new(
+            "pe-suspicious-imports",
+            "PE imports APIs commonly abused by malware",
+            20,
+            RuleCondition::Indicator(Kind::PeSuspiciousImportApi),
+        ),
+        HeuristicRule::new(
             "elf-wx-segment",
             "ELF loadable segment is writable and executable",
             25,

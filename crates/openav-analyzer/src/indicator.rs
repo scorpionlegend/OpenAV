@@ -16,6 +16,8 @@ pub enum IndicatorKind {
     PeHighEntropySection,
     /// The PE entry point lies outside every section.
     PeEntryPointOutsideSections,
+    /// A PE imports APIs commonly abused by malware.
+    PeSuspiciousImportApi,
     /// An ELF loadable segment is both writable and executable.
     ElfWritableExecutableSegment,
     /// The ELF stack segment is marked executable.
@@ -42,6 +44,7 @@ impl IndicatorKind {
             Self::PePackedSectionName => "pe-packed-section-name",
             Self::PeHighEntropySection => "pe-high-entropy-section",
             Self::PeEntryPointOutsideSections => "pe-entry-point-outside-sections",
+            Self::PeSuspiciousImportApi => "pe-suspicious-import-api",
             Self::ElfWritableExecutableSegment => "elf-writable-executable-segment",
             Self::ElfExecutableStack => "elf-executable-stack",
             Self::MachOMalformed => "macho-malformed",

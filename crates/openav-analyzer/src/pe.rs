@@ -20,6 +20,42 @@ const OPTIONAL_MAGIC_PE32_PLUS: u16 = 0x20b;
 const MIN_OPTIONAL_HEADER_SIZE: usize = 70;
 const HIGH_ENTROPY_THRESHOLD: f64 = 7.2;
 const MIN_ENTROPY_SECTION_SIZE: u32 = 4096;
+const MAX_IMPORT_LIBRARIES: usize = 64;
+const MAX_IMPORTS_PER_LIBRARY: usize = 512;
+const MAX_IMPORT_NAME: usize = 128;
+const IMPORT_DESCRIPTOR_SIZE: usize = 20;
+
+/// APIs frequently abused by malware. Common-but-benign APIs such as
+/// `LoadLibrary` are deliberately excluded to keep the signal meaningful.
+const SUSPICIOUS_IMPORT_APIS: &[&str] = &[
+    "virtualallocex",
+    "virtualprotect",
+    "writeprocessmemory",
+    "createremotethread",
+    "queueuserapc",
+    "setwindowshookexa",
+    "setwindowshookexw",
+    "getasynckeystate",
+    "urldownloadtofilea",
+    "urldownloadtofilew",
+    "winexec",
+    "shellexecutea",
+    "shellexecutew",
+    "internetopenurla",
+    "internetopenurlw",
+    "internetreadfile",
+    "ntunmapviewofsection",
+    "rtlmovememory",
+];
+
+/// One imported library and its function names.
+#[derive(Debug, Clone, Serialize)]
+pub struct PeImportLibrary {
+    /// DLL name.
+    pub name: String,
+    /// Imported functions, by name or `#ordinal`.
+    pub functions: Vec<String>,
+}
 
 /// One PE section header plus derived facts.
 #[derive(Debug, Clone, Serialize)]
@@ -102,6 +138,10 @@ pub struct PeInfo {
     pub subsystem: u16,
     /// Section headers in table order.
     pub sections: Vec<PeSection>,
+    /// Imported libraries and function names, bounded by parser limits.
+    pub imports: Vec<PeImportLibrary>,
+    /// Whether import parsing hit a cap or an unreadable region.
+    pub imports_truncated: bool,
 }
 
 impl PeInfo {
@@ -269,6 +309,13 @@ pub fn parse(data: &[u8]) -> Result<PeInfo, AnalysisError> {
         });
     }
 
+    let (imports, imports_truncated) = parse_imports(
+        data,
+        &sections,
+        optional_start,
+        optional_magic == OPTIONAL_MAGIC_PE32_PLUS,
+    );
+
     Ok(PeInfo {
         machine,
         number_of_sections,
@@ -279,6 +326,8 @@ pub fn parse(data: &[u8]) -> Result<PeInfo, AnalysisError> {
         image_base,
         subsystem,
         sections,
+        imports,
+        imports_truncated,
     })
 }
 
@@ -289,6 +338,157 @@ fn section_entropy(data: &[u8], raw_pointer: u32, raw_size: u32) -> Option<f64> 
     let start = raw_pointer as usize;
     let end = start.checked_add(raw_size as usize)?;
     data.get(start..end).map(shannon)
+}
+
+/// Maps a relative virtual address to a file offset using the section table.
+fn rva_to_offset(sections: &[PeSection], rva: u32) -> Option<usize> {
+    for section in sections {
+        let span = section.virtual_size.max(section.raw_size);
+        if rva >= section.virtual_address
+            && u64::from(rva) < u64::from(section.virtual_address) + u64::from(span)
+        {
+            let delta = rva - section.virtual_address;
+            if delta >= section.raw_size {
+                return None;
+            }
+            return (section.raw_pointer as usize).checked_add(delta as usize);
+        }
+    }
+    None
+}
+
+fn read_c_string_at_rva(
+    data: &[u8],
+    sections: &[PeSection],
+    rva: u32,
+    max_length: usize,
+) -> Option<String> {
+    let offset = rva_to_offset(sections, rva)?;
+    let bytes = data.get(offset..)?;
+    let end = bytes
+        .iter()
+        .position(|&byte| byte == 0)
+        .unwrap_or(bytes.len())
+        .min(max_length);
+    if end == 0 {
+        return Some(String::new());
+    }
+    let text = &bytes[..end];
+    if !text
+        .iter()
+        .all(|byte| byte.is_ascii_graphic() || *byte == b' ')
+    {
+        return None;
+    }
+    Some(String::from_utf8_lossy(text).into_owned())
+}
+
+fn parse_imports(
+    data: &[u8],
+    sections: &[PeSection],
+    optional_start: usize,
+    pe32_plus: bool,
+) -> (Vec<PeImportLibrary>, bool) {
+    let directory_base = optional_start + if pe32_plus { 112 } else { 96 };
+    let count_offset = optional_start + if pe32_plus { 108 } else { 92 };
+    let Some(directory_count) = u32_le(data, count_offset) else {
+        return (Vec::new(), false);
+    };
+    if directory_count < 2 {
+        return (Vec::new(), false);
+    }
+    let Some(import_rva) = u32_le(data, directory_base + 8) else {
+        return (Vec::new(), false);
+    };
+    if import_rva == 0 {
+        return (Vec::new(), false);
+    }
+    let Some(import_offset) = rva_to_offset(sections, import_rva) else {
+        return (Vec::new(), true);
+    };
+
+    let thunk_size = if pe32_plus { 8 } else { 4 };
+    let ordinal_flag = if pe32_plus { 1u64 << 63 } else { 1u64 << 31 };
+    let mut libraries = Vec::new();
+    let mut truncated = false;
+
+    for index in 0..MAX_IMPORT_LIBRARIES {
+        let Some(descriptor) = import_offset.checked_add(index * IMPORT_DESCRIPTOR_SIZE) else {
+            truncated = true;
+            break;
+        };
+        let Some(name_rva) = u32_le(data, descriptor + 12) else {
+            truncated = true;
+            break;
+        };
+        let Some(first_thunk) = u32_le(data, descriptor + 16) else {
+            truncated = true;
+            break;
+        };
+        let original_thunk = u32_le(data, descriptor).unwrap_or(0);
+        if name_rva == 0 && first_thunk == 0 && original_thunk == 0 {
+            break;
+        }
+
+        let library_name = read_c_string_at_rva(data, sections, name_rva, MAX_IMPORT_NAME)
+            .unwrap_or_else(|| "<invalid>".to_string());
+        let thunk_rva = if original_thunk != 0 {
+            original_thunk
+        } else {
+            first_thunk
+        };
+
+        let mut functions = Vec::new();
+        if let Some(thunk_offset) = rva_to_offset(sections, thunk_rva) {
+            for thunk_index in 0..MAX_IMPORTS_PER_LIBRARY {
+                let Some(offset) = thunk_offset.checked_add(thunk_index * thunk_size) else {
+                    truncated = true;
+                    break;
+                };
+                let value = if pe32_plus {
+                    u64_le(data, offset)
+                } else {
+                    u32_le(data, offset).map(u64::from)
+                };
+                let Some(value) = value else {
+                    truncated = true;
+                    break;
+                };
+                if value == 0 {
+                    break;
+                }
+                if value & ordinal_flag != 0 {
+                    functions.push(format!("#{}", value & 0xffff));
+                    continue;
+                }
+                let Ok(hint_name_rva) = u32::try_from(value) else {
+                    truncated = true;
+                    continue;
+                };
+                match read_c_string_at_rva(
+                    data,
+                    sections,
+                    hint_name_rva.saturating_add(2),
+                    MAX_IMPORT_NAME,
+                ) {
+                    Some(name) => functions.push(name),
+                    None => truncated = true,
+                }
+            }
+        } else {
+            truncated = true;
+        }
+
+        libraries.push(PeImportLibrary {
+            name: library_name,
+            functions,
+        });
+    }
+
+    if libraries.len() >= MAX_IMPORT_LIBRARIES {
+        truncated = true;
+    }
+    (libraries, truncated)
 }
 
 /// Builds indicators from parsed PE metadata.
@@ -337,6 +537,30 @@ pub(crate) fn indicators(info: &PeInfo) -> Vec<Indicator> {
                 format!("entry point 0x{entry:x} is outside every section"),
             ));
         }
+    }
+
+    let mut suspicious_imports: Vec<String> = Vec::new();
+    for library in &info.imports {
+        for function in &library.functions {
+            let lower = function.to_ascii_lowercase();
+            if SUSPICIOUS_IMPORT_APIS.contains(&lower.as_str())
+                && !suspicious_imports.contains(function)
+            {
+                suspicious_imports.push(function.clone());
+            }
+        }
+    }
+    if !suspicious_imports.is_empty() {
+        let shown = suspicious_imports
+            .iter()
+            .take(5)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        indicators.push(Indicator::new(
+            IndicatorKind::PeSuspiciousImportApi,
+            format!("imports APIs commonly abused by malware: {shown}"),
+        ));
     }
 
     indicators
@@ -416,5 +640,35 @@ mod tests {
         let kinds: Vec<IndicatorKind> = indicators(&info).iter().map(|i| i.kind).collect();
         assert!(kinds.contains(&IndicatorKind::PeWritableExecutableSection));
         assert!(kinds.contains(&IndicatorKind::PeHighEntropySection));
+    }
+
+    #[test]
+    fn parses_imports_and_flags_suspicious_apis() {
+        let data = crate::fixtures::pe_with_suspicious_import();
+        let info = parse(&data).unwrap();
+        assert_eq!(info.imports.len(), 1);
+        assert_eq!(info.imports[0].name, "KERNEL32.dll");
+        assert!(
+            info.imports[0]
+                .functions
+                .iter()
+                .any(|function| function == "VirtualAllocEx")
+        );
+        assert!(!info.imports_truncated);
+
+        let kinds: Vec<IndicatorKind> = indicators(&info).iter().map(|i| i.kind).collect();
+        assert!(kinds.contains(&IndicatorKind::PeSuspiciousImportApi));
+    }
+
+    #[test]
+    fn unreadable_import_directory_is_marked_truncated() {
+        let mut data = crate::fixtures::pe_with_suspicious_import();
+        let optional = 0x40 + 24;
+        let import_entry = optional + 112 + 8;
+        data[import_entry..import_entry + 4].copy_from_slice(&0x9000u32.to_le_bytes());
+
+        let info = parse(&data).unwrap();
+        assert!(info.imports_truncated);
+        assert!(info.imports.is_empty());
     }
 }
