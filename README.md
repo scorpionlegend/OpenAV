@@ -108,6 +108,18 @@ openav scan file eicar.com
 Your host antivirus may quarantine the file as soon as it is written; that is
 expected and is why the automated tests use synthetic fixtures instead.
 
+## Roadmap
+
+Phases 1-6 are complete; Phase 7 is in progress. The
+[roadmap wiki](https://github.com/scorpionlegend/OpenAV/wiki/Roadmap) has the
+full plan and per-phase notes.
+
+| Phase | Scope | Status |
+| --- | --- | --- |
+| 1-3 | Foundation, scanner, signature engine | Complete |
+| 4-6 | File analysis, heuristics, threat management | Complete |
+| 7 | Real-time monitoring, signed updates, hardening | In progress |
+
 ## Workspace layout
 
 ```text

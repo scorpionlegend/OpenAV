@@ -618,6 +618,52 @@ section:first-of-type { border-top: 0; }
 }
 .callout strong { color: var(--warn); font-weight: 600; }
 
+.roadmap-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-left: 1px solid var(--line);
+}
+.roadmap-item {
+  position: relative;
+  padding: 0 0 1.4rem 1.25rem;
+}
+.roadmap-item::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  top: 0.45em;
+  width: 7px;
+  height: 7px;
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+}
+.roadmap-item.done::before { background: var(--ok); border-color: var(--ok); }
+.roadmap-item.partial::before { background: var(--warn); border-color: var(--warn); }
+.roadmap-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.3rem 0.75rem;
+}
+.roadmap-head .phase { color: var(--accent); font-size: 0.8rem; }
+.roadmap-head h3 { font-size: 0.95rem; letter-spacing: -0.01em; }
+.roadmap-head .state {
+  margin-left: auto;
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+}
+.state.done { color: var(--ok); }
+.state.partial { color: var(--warn); }
+.roadmap-item p {
+  max-width: var(--measure);
+  margin-top: 0.3rem;
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+.roadmap-item .remaining { color: var(--faint); }
+
 /* ---------------------------------------------------------------- *
  *  Signature section
  * ------------------------------------------------------------------ */
@@ -807,6 +853,7 @@ section:first-of-type { border-top: 0; }
     <a href="#engine"><span class="idx">[03]</span> Engine</a>
     <a href="#signatures"><span class="idx">[04]</span> Signatures</a>
     <a href="#status"><span class="idx">[05]</span> Status</a>
+    <a href="#roadmap"><span class="idx">[06]</span> Roadmap</a>
   </nav>
 
   <div class="top-actions">
@@ -1165,6 +1212,56 @@ section:first-of-type { border-top: 0; }
 <span class="dim">This is an early development build. It is not a substitute for a production antivirus.</span></pre>
       </div>
     </section>
+
+    <!-- ============================= ROADMAP ============================= -->
+    <section id="roadmap" aria-labelledby="roadmap-title">
+      <div class="section-head">
+        <span class="idx">[06]</span>
+        <h2 id="roadmap-title">Roadmap</h2>
+        <span class="note">incremental by design</span>
+      </div>
+
+      <p class="lede" style="margin-bottom: 1.75rem;">
+        OpenAV is built in phases. A phase is complete only when it compiles, its
+        tests pass, and its documentation is updated.
+      </p>
+
+      <ol class="roadmap-list">
+        <li class="roadmap-item done">
+          <div class="roadmap-head"><span class="phase">01</span><h3>Foundation</h3><span class="state done">complete</span></div>
+          <p>Cargo workspace, shared types, error handling, initial CLI.</p>
+        </li>
+        <li class="roadmap-item done">
+          <div class="roadmap-head"><span class="phase">02</span><h3>Basic scanner</h3><span class="state done">complete</span></div>
+          <p>File and recursive directory scanning, streaming SHA-256, exclusions, scan reports.</p>
+        </li>
+        <li class="roadmap-item done">
+          <div class="roadmap-head"><span class="phase">03</span><h3>Signature engine</h3><span class="state done">complete</span></div>
+          <p>Versioned and validated database format, matching, provenance, and curation tooling.</p>
+        </li>
+        <li class="roadmap-item done">
+          <div class="roadmap-head"><span class="phase">04</span><h3>File analyzer</h3><span class="state done">complete</span></div>
+          <p>Format identification, PE / ELF / Mach-O headers, script indicators, entropy.</p>
+        </li>
+        <li class="roadmap-item done">
+          <div class="roadmap-head"><span class="phase">05</span><h3>Heuristic engine</h3><span class="state done">complete</span></div>
+          <p>Weighted rules, confidence scoring, and explanations; findings stay advisory.</p>
+        </li>
+        <li class="roadmap-item done">
+          <div class="roadmap-head"><span class="phase">06</span><h3>Threat management</h3><span class="state done">complete</span></div>
+          <p>Quarantine vault, threat history, verified restoration, false-positive reporting.</p>
+        </li>
+        <li class="roadmap-item partial">
+          <div class="roadmap-head"><span class="phase">07</span><h3>Advanced capabilities</h3><span class="state partial">in progress</span></div>
+          <p>Delivered: filesystem watching, process/behavioral monitoring, signed HTTP(S) updates, a hosted update channel, and bounded ZIP scanning.</p>
+          <p class="remaining">Remaining: on-access / kernel protection, behavioral enforcement, automated key distribution.</p>
+        </li>
+      </ol>
+
+      <p style="margin-top: 1.5rem;">
+        <a href="https://github.com/scorpionlegend/OpenAV/wiki/Roadmap">Full roadmap and notes on the wiki <span aria-hidden="true">→</span></a>
+      </p>
+    </section>
   </div>
 </main>
 
@@ -1203,7 +1300,7 @@ section:first-of-type { border-top: 0; }
           <li><a href="#scan">Scanning</a></li>
           <li><a href="#engine">Architecture</a></li>
           <li><a href="#signatures">Signature format</a></li>
-          <li><a href="#status">Roadmap</a></li>
+          <li><a href="#roadmap">Roadmap</a></li>
         </ul>
 
         <h3>Source</h3>
