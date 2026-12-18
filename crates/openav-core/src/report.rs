@@ -44,6 +44,8 @@ pub struct ScanReport {
     pub archive_entries_scanned: u64,
     /// Archive members deliberately skipped.
     pub archive_entries_skipped: u64,
+    /// Files skipped by detectors because their digest was allowlisted.
+    pub files_allowed: u64,
     /// Findings produced by detectors.
     pub detections: Vec<Detection>,
     /// Recoverable errors encountered during the scan.
@@ -65,6 +67,7 @@ impl ScanReport {
             bytes_scanned: 0,
             archive_entries_scanned: 0,
             archive_entries_skipped: 0,
+            files_allowed: 0,
             detections: Vec::new(),
             errors: Vec::new(),
             duration_ms: 0,
@@ -97,6 +100,7 @@ impl ScanReport {
         self.bytes_scanned += other.bytes_scanned;
         self.archive_entries_scanned += other.archive_entries_scanned;
         self.archive_entries_skipped += other.archive_entries_skipped;
+        self.files_allowed += other.files_allowed;
         self.detections.extend(other.detections);
         self.errors.extend(other.errors);
         self.duration_ms += other.duration_ms;

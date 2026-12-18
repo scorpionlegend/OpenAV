@@ -13,6 +13,7 @@ use openav_core::{
 };
 use sha2::{Digest, Sha256};
 
+use crate::allowlist::HashAllowlist;
 use crate::archive;
 use crate::exclusion::ExclusionSet;
 use crate::progress::{NoopReporter, ProgressReporter};
@@ -28,6 +29,7 @@ pub struct Scanner<'a> {
     config: ScanConfig,
     exclusions: ExclusionSet,
     detectors: Vec<&'a dyn Detector>,
+    allowlist: HashAllowlist,
 }
 
 /// Result of scanning one file, independent of report and reporter state.
@@ -43,6 +45,7 @@ struct FileOutcome {
     archive_entries_skipped: u64,
     archive_cancelled: bool,
     cancelled: bool,
+    files_allowed: u64,
     detections: Vec<Detection>,
     errors: Vec<ScanError>,
 }
@@ -61,12 +64,24 @@ impl<'a> Scanner<'a> {
             config,
             exclusions,
             detectors: Vec::new(),
+            allowlist: HashAllowlist::new(),
         })
     }
 
     /// Registers a detector. Detectors run in registration order.
     pub fn add_detector(&mut self, detector: &'a dyn Detector) {
         self.detectors.push(detector);
+    }
+
+    /// Replaces the digest allowlist used to skip detectors.
+    pub fn set_allowlist(&mut self, allowlist: HashAllowlist) {
+        self.allowlist = allowlist;
+    }
+
+    /// Returns the active allowlist.
+    #[must_use]
+    pub fn allowlist(&self) -> &HashAllowlist {
+        &self.allowlist
     }
 
     /// Returns the active configuration.
@@ -346,6 +361,11 @@ impl<'a> Scanner<'a> {
                 outcome.files_scanned = 1;
                 outcome.bytes_scanned = bytes_read;
 
+                if self.allowlist.contains(&sha256) {
+                    outcome.files_allowed = 1;
+                    return outcome;
+                }
+
                 let input = FileScanInput {
                     path,
                     size: outcome.size,
@@ -412,6 +432,7 @@ impl<'a> Scanner<'a> {
         report.bytes_scanned += outcome.bytes_scanned;
         report.archive_entries_scanned += outcome.archive_entries_scanned;
         report.archive_entries_skipped += outcome.archive_entries_skipped;
+        report.files_allowed += outcome.files_allowed;
         report.cancelled |= outcome.archive_cancelled;
 
         for error in &outcome.errors {
@@ -981,6 +1002,29 @@ mod tests {
         assert!(report.cancelled);
         assert_eq!(report.files_scanned, 0);
         assert!(report.errors.is_empty());
+    }
+
+    #[test]
+    fn allowlisted_files_skip_detectors() {
+        use sha2::{Digest, Sha256};
+
+        let dir = TempDir::new("allowlist");
+        let path = dir.write("trusted.bin", b"MALWARE trusted fixture");
+
+        let digest: [u8; 32] = Sha256::digest(b"MALWARE trusted fixture").into();
+        let mut allowlist = crate::HashAllowlist::new();
+        assert!(allowlist.insert(digest));
+
+        let detector = MarkerDetector::default();
+        let mut scanner = Scanner::new(ScanConfig::default()).unwrap();
+        scanner.set_allowlist(allowlist);
+        scanner.add_detector(&detector);
+
+        let report = scanner.scan_file(&path, &mut NoopReporter).unwrap();
+        assert_eq!(report.files_scanned, 1);
+        assert_eq!(report.files_allowed, 1);
+        assert!(report.detections.is_empty());
+        assert!(detector.observed().is_empty());
     }
 
     fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {

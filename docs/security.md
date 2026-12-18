@@ -38,6 +38,9 @@ model, and known limitations.
   extension and private permissions, metadata records size and SHA-256,
   restoration refuses to overwrite, and IDs are restricted to hexadecimal so
   they cannot escape the vault directory.
+- **Explicit allowlisting.** Only digests an operator adds bypass detection.
+  Entries are stored privately, carry an optional note, and can be removed at
+  any time; there is no automatic allowlisting.
 - **Authenticated updates.** Manifests are Ed25519-signed over version, file
   name, size, and SHA-256; the trusted public key is supplied by the caller.
   Database bytes are size- and digest-checked, validated as a signature
@@ -77,6 +80,8 @@ Adversaries and hazards:
 - Quarantine contents are not encrypted at rest; protection relies on
   per-user filesystem permissions (0700/0600 on Unix, user-profile ACLs on
   Windows). Concurrent processes are not coordinated with a lock file.
+- An allowlist entry suppresses every detection for that exact file digest.
+  Add entries only after review, and keep notes so they can be audited.
 - Definition updates support directory and HTTP(S) sources with multi-key
   trust files, but no hosted update channel is provided and key distribution
   is manual. Scans use the installed database when `--data-dir` is passed.

@@ -33,6 +33,7 @@ antivirus.
 | PDF and Office document indicators | Implemented (bounded, keyword-based) |
 | Heuristic scoring and confidence | Implemented (advisory, explainable) |
 | Quarantine, threat history, restoration | Implemented (verified, explicit actions) |
+| Digest allowlist for reviewed false positives | Implemented (explicit trust) |
 | Real-time filesystem monitoring | Implemented (`openav watch`) |
 | Process monitoring with behavioral scoring | Implemented (`openav monitor`, advisory, polling) |
 | Signed definition updates with rollback | Implemented (`openav update`, directory + HTTP(S) sources, multi-key trust) |
@@ -71,6 +72,10 @@ openav scan file some-file.exe --quarantine
 openav quarantine list
 openav quarantine restore <id> --output ./restored-file
 openav history list
+
+# Trust a reviewed file so future scans skip it
+openav allowlist add ./known-good.exe --note "vendor installer"
+openav allowlist list
 
 # Watch a directory and scan files as they change
 openav watch ./downloads --recursive

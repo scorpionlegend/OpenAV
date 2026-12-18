@@ -17,11 +17,11 @@ Test coverage by area:
 | signatures | database parsing, EICAR entry lookup, duplicates, malformed digests, unknown directives, version checks |
 | analyzer | format identification, bounded PE/ELF/Mach-O parsing, truncated and malformed headers, script indicators, PDF/OLE document indicators, entropy |
 | heuristics | rule matching, threshold behavior, score capping, confidence bounds, threat naming, scanner detector integration |
-| threats | quarantine round-trip, integrity failure, restore overwrite refusal, removal, false-positive updates, path-traversal IDs, Unix vault permissions |
+| threats | quarantine round-trip, integrity failure, restore overwrite refusal, removal, false-positive updates, allowlist persistence, path-traversal IDs, Unix vault permissions |
 | watch | debounce windows, live filesystem event delivery, invalid paths |
 | updates | manifest signing and verification, tamper rejection, wrong key, atomic install, rollback, inconsistent state detection, directory source |
 | behavior | behavioral rule matching, thresholds, score caps, masquerading and double-extension rules |
-| CLI | version/help, status, clean scan, signature match with exit code 1, JSON shape, recursion, exclusions, file analysis, quarantine and history workflows, signed update apply/rollback, installed-database scans, heuristic quarantine opt-in, bounded process monitor run, error exit codes |
+| CLI | version/help, status, clean scan, signature match with exit code 1, JSON shape, recursion, exclusions, file analysis, quarantine and history workflows, allowlist suppression, signed update apply/rollback, installed-database scans, heuristic quarantine opt-in, bounded process monitor run, error exit codes |
 
 Continuous integration (`.github/workflows/ci.yml`) runs formatting, clippy
 with warnings denied, and the full test suite on Windows, Linux, and macOS.

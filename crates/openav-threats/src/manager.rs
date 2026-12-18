@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use openav_core::{Detection, OpenAvError, Result};
 use sha2::{Digest, Sha256};
 
+use crate::allowlist::{Allowlist, AllowlistEntry};
 use crate::history::{ThreatAction, ThreatHistory, ThreatRecord, unix_timestamp};
 use crate::quarantine::{QuarantineEntry, QuarantineVault};
 use crate::storage::{DataPaths, default_data_dir};
@@ -20,6 +21,7 @@ pub struct ThreatManager {
     data_dir: PathBuf,
     history: ThreatHistory,
     quarantine: QuarantineVault,
+    allowlist: Allowlist,
 }
 
 impl ThreatManager {
@@ -34,10 +36,12 @@ impl ThreatManager {
         paths.ensure_layout()?;
         let history = ThreatHistory::load(paths.history_file.clone())?;
         let quarantine = QuarantineVault::new(paths.quarantine_root.clone());
+        let allowlist = Allowlist::load(paths.allowlist_file.clone())?;
         Ok(Self {
             data_dir: paths.root,
             history,
             quarantine,
+            allowlist,
         })
     }
 
@@ -171,6 +175,31 @@ impl ThreatManager {
     pub fn mark_false_positive(&mut self, threat_id: &str, note: Option<&str>) -> Result<()> {
         self.history
             .update(threat_id, ThreatAction::ReportedFalsePositive, note)
+    }
+
+    /// Reviewed allowlist entries.
+    #[must_use]
+    pub fn allowlist_entries(&self) -> &[AllowlistEntry] {
+        self.allowlist.entries()
+    }
+
+    /// Adds a digest to the allowlist.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid digests or when the allowlist cannot be
+    /// persisted.
+    pub fn add_allowlist_entry(&mut self, sha256: &str, note: Option<&str>) -> Result<bool> {
+        self.allowlist.add(sha256, note)
+    }
+
+    /// Removes a digest from the allowlist.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the allowlist cannot be persisted.
+    pub fn remove_allowlist_entry(&mut self, sha256: &str) -> Result<bool> {
+        self.allowlist.remove(sha256)
     }
 }
 
@@ -332,6 +361,38 @@ mod tests {
         let mut manager = manager(&dir);
         let error = manager.restore("../../escape", None).unwrap_err();
         assert!(error.to_string().contains("invalid threat id"));
+    }
+
+    #[test]
+    fn allowlist_entries_persist_and_remove() {
+        let dir = TempDir::new("threat-allowlist");
+        let digest = "ab".repeat(32);
+
+        {
+            let mut manager = manager(&dir);
+            assert!(
+                manager
+                    .add_allowlist_entry(&digest, Some("vendor tool"))
+                    .unwrap()
+            );
+            assert!(!manager.add_allowlist_entry(&digest, None).unwrap());
+            assert_eq!(manager.allowlist_entries().len(), 1);
+            assert_eq!(
+                manager.allowlist_entries()[0].note.as_deref(),
+                Some("vendor tool")
+            );
+            assert_eq!(
+                crate::load_allowlist_hashes(&dir.path().join("data")).unwrap(),
+                vec![digest.clone()]
+            );
+        }
+
+        {
+            let mut manager = manager(&dir);
+            assert_eq!(manager.allowlist_entries().len(), 1);
+            assert!(manager.remove_allowlist_entry(&digest).unwrap());
+            assert!(manager.allowlist_entries().is_empty());
+        }
     }
 
     #[cfg(unix)]

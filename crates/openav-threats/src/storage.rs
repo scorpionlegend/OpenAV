@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 pub(crate) struct DataPaths {
     pub root: PathBuf,
     pub history_file: PathBuf,
+    pub allowlist_file: PathBuf,
     pub quarantine_root: PathBuf,
     pub objects: PathBuf,
     pub metadata: PathBuf,
@@ -20,6 +21,7 @@ impl DataPaths {
         let quarantine_root = root.join("quarantine");
         Self {
             history_file: root.join("history.json"),
+            allowlist_file: root.join("allowlist.json"),
             objects: quarantine_root.join("objects"),
             metadata: quarantine_root.join("meta"),
             quarantine_root,

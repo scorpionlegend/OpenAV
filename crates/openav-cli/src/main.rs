@@ -22,7 +22,7 @@ use openav_core::{
     Detection, OpenAvError, Result, ScanConfig, ScanReport, Severity, ThreatClassification,
 };
 use openav_heuristics::{HeuristicDetector, HeuristicEngine, HeuristicResult, MAX_SCORE};
-use openav_scanner::{ProgressReporter, Scanner};
+use openav_scanner::{HashAllowlist, ProgressReporter, Scanner};
 use openav_signatures::database::BUILTIN_DB_LABEL;
 use openav_signatures::{
     DatabaseBuilder, MergePolicy, SignatureDatabase, SignatureDetector, SignatureEntry,
@@ -91,6 +91,11 @@ enum Command {
     History {
         #[command(subcommand)]
         command: HistoryCommand,
+    },
+    /// Manage trusted file digests
+    Allowlist {
+        #[command(subcommand)]
+        command: AllowlistCommand,
     },
     /// Watch a directory and scan files as they change
     Watch(WatchArgs),
@@ -357,6 +362,35 @@ enum HistoryCommand {
 }
 
 #[derive(Debug, Subcommand)]
+enum AllowlistCommand {
+    /// List trusted digests
+    List {
+        /// Emit machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Trust a file or digest
+    Add {
+        /// File path or 64-hex SHA-256 digest
+        target: String,
+        /// Note explaining the trust decision
+        #[arg(long, value_name = "NOTE")]
+        note: Option<String>,
+        /// Emit machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a trusted digest
+    Remove {
+        /// 64-hex SHA-256 digest
+        sha256: String,
+        /// Emit machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum SignaturesCommand {
     /// Show information about a signature database
     Info {
@@ -490,6 +524,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         },
         Command::Quarantine { command } => quarantine_command(command, data_dir.as_deref()),
         Command::History { command } => history_command(command, data_dir.as_deref()),
+        Command::Allowlist { command } => allowlist_command(command, data_dir.as_deref()),
         Command::Watch(args) => watch_command(args, &file_config, data_dir.as_deref()),
         Command::Monitor(args) => monitor_command(args),
         Command::Update { command } => update_command(command, data_dir.as_deref()),
@@ -692,6 +727,10 @@ fn execute_scan(
     let signature_detector = SignatureDetector::new(database);
     let heuristic_detector = HeuristicDetector::with_default_rules();
     let mut scanner = Scanner::new(config)?;
+    if let Some(data_dir) = data_dir {
+        let hashes = openav_threats::load_allowlist_hashes(data_dir)?;
+        scanner.set_allowlist(HashAllowlist::from_hex(hashes)?);
+    }
     scanner.add_detector(&signature_detector);
     if !options.no_heuristics {
         scanner.add_detector(&heuristic_detector);
@@ -897,6 +936,71 @@ fn history_command(command: HistoryCommand, data_dir: Option<&Path>) -> Result<E
     Ok(ExitCode::SUCCESS)
 }
 
+fn allowlist_command(command: AllowlistCommand, data_dir: Option<&Path>) -> Result<ExitCode> {
+    let mut manager = open_threat_manager(data_dir)?;
+    match command {
+        AllowlistCommand::List { json } => {
+            let entries = manager.allowlist_entries();
+            if json {
+                print_json(&json!({
+                    "data_dir": manager.data_dir().display().to_string(),
+                    "allowlist": entries,
+                }))?;
+            } else if entries.is_empty() {
+                println!("Allowlist is empty.");
+            } else {
+                println!("Trusted digests ({}):", entries.len());
+                for entry in entries {
+                    println!(
+                        "  {}  {}",
+                        entry.sha256,
+                        entry.note.as_deref().unwrap_or("")
+                    );
+                }
+            }
+        }
+        AllowlistCommand::Add { target, note, json } => {
+            let path = Path::new(&target);
+            let (digest, file_size) = if path.is_file() {
+                let (size, digest) = sha256_file(path)?;
+                (openav_core::hex::encode(&digest), Some(size))
+            } else if openav_core::hex::decode_exact::<32>(&target).is_some() {
+                (target.to_ascii_lowercase(), None)
+            } else {
+                return Err(OpenAvError::config(
+                    "allowlist target must be an existing file or a 64-character SHA-256 digest",
+                ));
+            };
+            let added = manager.add_allowlist_entry(&digest, note.as_deref())?;
+            if json {
+                print_json(&json!({
+                    "sha256": digest,
+                    "file_size": file_size,
+                    "added": added,
+                }))?;
+            } else if added {
+                println!("Trusted {digest}");
+            } else {
+                println!("{digest} is already trusted");
+            }
+        }
+        AllowlistCommand::Remove { sha256, json } => {
+            let removed = manager.remove_allowlist_entry(&sha256)?;
+            if json {
+                print_json(&json!({
+                    "sha256": sha256,
+                    "removed": removed,
+                }))?;
+            } else if removed {
+                println!("Removed {sha256} from the allowlist.");
+            } else {
+                println!("{sha256} was not in the allowlist.");
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn watch_command(
     args: WatchArgs,
     file_config: &settings::FileConfig,
@@ -922,6 +1026,12 @@ fn watch_command(
     let mut config = config;
     config.scan_archives = file_config.archives_enabled(false);
     let exclusions = openav_scanner::exclusion::ExclusionSet::new(&config.exclusions)?;
+    let allowlist = match data_dir {
+        Some(directory) => {
+            HashAllowlist::from_hex(openav_threats::load_allowlist_hashes(directory)?)?
+        }
+        None => HashAllowlist::new(),
+    };
     let verbose = args.verbose;
 
     println!("Watching {} (press Ctrl+C to stop)", args.path.display());
@@ -953,6 +1063,7 @@ fn watch_command(
                     return;
                 }
             };
+            scanner.set_allowlist(allowlist.clone());
             scanner.add_detector(&signature_detector);
             if let Some(heuristics) = &heuristic_detector {
                 scanner.add_detector(heuristics);
@@ -1551,6 +1662,9 @@ fn print_human_report(report: &ScanReport) {
         report.files_scanned, report.bytes_scanned
     );
     println!("Files skipped: {}", report.files_skipped);
+    if report.files_allowed > 0 {
+        println!("Files allowed: {}", report.files_allowed);
+    }
 
     if report.detections.is_empty() {
         println!("Detections: none");

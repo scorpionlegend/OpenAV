@@ -1080,3 +1080,73 @@ fn invalid_config_exits_two() {
     assert_eq!(output.status.code(), Some(2));
     assert!(stderr(&output).contains("invalid config"));
 }
+
+#[test]
+fn allowlist_suppresses_detection() {
+    let dir = TempDir::new("allowlist-flow");
+    let content = b"allowlist fixture";
+    let file = dir.write("sample.bin", content);
+    let database = signature_db(&dir, content);
+    let data_dir = dir.path().join("data");
+    let data_arg = data_dir.to_str().unwrap();
+
+    let added = run([
+        "allowlist",
+        "add",
+        file.to_str().unwrap(),
+        "--data-dir",
+        data_arg,
+        "--note",
+        "test fixture",
+        "--json",
+    ]);
+    assert!(added.status.success(), "stderr: {}", stderr(&added));
+    let added_value = json(&added);
+    assert_eq!(added_value["added"], true);
+    let digest = added_value["sha256"].as_str().unwrap().to_string();
+
+    let listed = json(&run([
+        "allowlist",
+        "list",
+        "--data-dir",
+        data_arg,
+        "--json",
+    ]));
+    assert_eq!(listed["allowlist"].as_array().unwrap().len(), 1);
+
+    let output = run([
+        "scan",
+        "file",
+        file.to_str().unwrap(),
+        "--signatures",
+        database.to_str().unwrap(),
+        "--data-dir",
+        data_arg,
+        "--json",
+    ]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let value = json(&output);
+    assert_eq!(value["report"]["files_allowed"], 1);
+    assert!(value["report"]["detections"].as_array().unwrap().is_empty());
+
+    let removed = run([
+        "allowlist",
+        "remove",
+        digest.as_str(),
+        "--data-dir",
+        data_arg,
+    ]);
+    assert!(removed.status.success(), "stderr: {}", stderr(&removed));
+
+    let output = run([
+        "scan",
+        "file",
+        file.to_str().unwrap(),
+        "--signatures",
+        database.to_str().unwrap(),
+        "--data-dir",
+        data_arg,
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+}
