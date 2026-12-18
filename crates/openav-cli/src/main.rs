@@ -30,8 +30,9 @@ use openav_signatures::{
 };
 use openav_threats::{QuarantineEntry, ThreatManager, ThreatRecord, default_data_dir};
 use openav_updates::{
-    DirectorySource, HttpSource, UpdateSource, apply_update, check_update, generate_keypair,
-    installed_state, parse_public_keys, parse_signing_key, rollback, sign_manifest,
+    DirectorySource, HttpSource, TrustStore, UpdateSource, apply_update, check_update,
+    generate_keypair, installed_state, parse_public_keys, parse_signing_key, rollback,
+    sign_manifest_with_next,
 };
 use openav_watch::{WatchConfig, WatchEventKind, watch};
 use serde_json::json;
@@ -310,6 +311,43 @@ enum UpdateCommand {
         /// Database file name inside the source directory
         #[arg(long, default_value = "openav.sigdb")]
         file: String,
+        /// Successor public key (64 hex characters) authorized by this manifest
+        #[arg(long, value_name = "HEX")]
+        next_key: Option<String>,
+        /// Emit machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Manage trusted update signing keys
+    Trust {
+        #[command(subcommand)]
+        command: TrustCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum TrustCommand {
+    /// List stored trust keys
+    List {
+        /// Emit machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Trust a key manually (recovery or initial setup)
+    Add {
+        /// Ed25519 public key as 64 hex characters
+        key: String,
+        /// Note explaining the trust decision
+        #[arg(long, value_name = "NOTE")]
+        note: Option<String>,
+        /// Emit machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Revoke a stored trust key
+    Remove {
+        /// Ed25519 public key as 64 hex characters
+        key: String,
         /// Emit machine-readable JSON
         #[arg(long)]
         json: bool,
@@ -1189,9 +1227,13 @@ fn update_command(command: UpdateCommand, data_dir: Option<&Path>) -> Result<Exi
             public_key,
             json: json_output,
         } => {
+            let trust = TrustStore::load(update_trust_path(&data_dir))?;
             let keys = match public_key.as_deref() {
                 Some(path) => parse_public_keys(&std::fs::read_to_string(path)?)?,
-                None => parse_public_keys(DEFAULT_UPDATE_PUBLIC_KEY)?,
+                None => {
+                    let builtin = parse_public_keys(DEFAULT_UPDATE_PUBLIC_KEY)?;
+                    trust.combined_keys(&builtin)?
+                }
             };
             let source = update_source(source.as_deref().unwrap_or(DEFAULT_UPDATE_CHANNEL))?;
             let check = check_update(source.as_ref(), &keys, &signatures_dir)?;
@@ -1200,6 +1242,7 @@ fn update_command(command: UpdateCommand, data_dir: Option<&Path>) -> Result<Exi
                     "version": check.manifest.database_version,
                     "size": check.manifest.size,
                     "sha256": check.manifest.sha256,
+                    "next_public_key": check.manifest.next_public_key,
                     "installed_version": check.installed_version,
                     "update_available": check.is_newer,
                 }))?;
@@ -1210,6 +1253,9 @@ fn update_command(command: UpdateCommand, data_dir: Option<&Path>) -> Result<Exi
                     "Installed version: {}",
                     check.installed_version.as_deref().unwrap_or("(none)")
                 );
+                if let Some(next) = &check.manifest.next_public_key {
+                    println!("Authorizes next key: {next}");
+                }
                 println!(
                     "Update available: {}",
                     if check.is_newer { "yes" } else { "no" }
@@ -1221,12 +1267,24 @@ fn update_command(command: UpdateCommand, data_dir: Option<&Path>) -> Result<Exi
             public_key,
             json: json_output,
         } => {
+            let mut trust = TrustStore::load(update_trust_path(&data_dir))?;
             let keys = match public_key.as_deref() {
                 Some(path) => parse_public_keys(&std::fs::read_to_string(path)?)?,
-                None => parse_public_keys(DEFAULT_UPDATE_PUBLIC_KEY)?,
+                None => {
+                    let builtin = parse_public_keys(DEFAULT_UPDATE_PUBLIC_KEY)?;
+                    trust.combined_keys(&builtin)?
+                }
             };
             let source = update_source(source.as_deref().unwrap_or(DEFAULT_UPDATE_CHANNEL))?;
-            let state = apply_update(source.as_ref(), &keys, &signatures_dir)?;
+            let applied = apply_update(source.as_ref(), &keys, &signatures_dir)?;
+            let next_key = applied
+                .next_public_key
+                .as_ref()
+                .map(|key| openav_core::hex::encode(key.as_bytes()));
+            if let Some(next) = applied.next_public_key.as_ref() {
+                trust.add(next, Some("authorized by signed update"))?;
+            }
+            let state = applied.state;
             let database_path = signatures_dir.join(openav_updates::CURRENT_DATABASE);
             if json_output {
                 print_json(&json!({
@@ -1236,6 +1294,7 @@ fn update_command(command: UpdateCommand, data_dir: Option<&Path>) -> Result<Exi
                     "size": state.size,
                     "database_name": state.database_name,
                     "database_path": database_path.display().to_string(),
+                    "next_public_key": next_key,
                 }))?;
             } else {
                 println!(
@@ -1243,6 +1302,9 @@ fn update_command(command: UpdateCommand, data_dir: Option<&Path>) -> Result<Exi
                     state.version,
                     database_path.display()
                 );
+                if let Some(next) = next_key {
+                    println!("Authorized next update key: {next}");
+                }
             }
         }
         UpdateCommand::Status { json: json_output } => {
@@ -1309,13 +1371,24 @@ fn update_command(command: UpdateCommand, data_dir: Option<&Path>) -> Result<Exi
             private_key,
             version,
             file,
+            next_key,
             json: json_output,
         } => {
             openav_updates::manifest::validate_file_name(&file)?;
             let signing_key = parse_signing_key(&std::fs::read_to_string(&private_key)?)?;
+            let next_key = match next_key.as_deref() {
+                Some(hex) => parse_public_keys(hex)?.into_iter().next(),
+                None => None,
+            };
             let database_path = source.join(&file);
             let database_bytes = std::fs::read(&database_path)?;
-            let manifest = sign_manifest(&signing_key, &version, &file, &database_bytes)?;
+            let manifest = sign_manifest_with_next(
+                &signing_key,
+                &version,
+                &file,
+                &database_bytes,
+                next_key.as_ref(),
+            )?;
             let manifest_path = source.join("manifest.json");
             manifest.save(&manifest_path)?;
 
@@ -1325,16 +1398,89 @@ fn update_command(command: UpdateCommand, data_dir: Option<&Path>) -> Result<Exi
                     "version": version,
                     "size": manifest.size,
                     "sha256": manifest.sha256,
+                    "next_public_key": manifest.next_public_key,
                 }))?;
             } else {
                 println!("Signed {} as version {version}", database_path.display());
                 println!("Manifest: {}", manifest_path.display());
                 println!("SHA-256: {}", manifest.sha256);
+                if let Some(next) = &manifest.next_public_key {
+                    println!("Authorizes next key: {next}");
+                }
+            }
+        }
+        UpdateCommand::Trust { command } => {
+            let mut trust = TrustStore::load(update_trust_path(&data_dir))?;
+            match command {
+                TrustCommand::List { json: json_output } => {
+                    if json_output {
+                        print_json(&json!({
+                            "path": trust.path().display().to_string(),
+                            "keys": trust.entries(),
+                        }))?;
+                    } else if trust.entries().is_empty() {
+                        println!(
+                            "No stored trust keys (the built-in channel key is always trusted)."
+                        );
+                    } else {
+                        println!("Stored trust keys ({}):", trust.entries().len());
+                        for entry in trust.entries() {
+                            println!("  {}  {}", entry.key, entry.note.as_deref().unwrap_or(""));
+                        }
+                    }
+                }
+                TrustCommand::Add {
+                    key,
+                    note,
+                    json: json_output,
+                } => {
+                    let parsed = parse_public_keys(&key)?;
+                    let added = if let Some(parsed_key) = parsed.first() {
+                        trust.add(parsed_key, note.as_deref())?
+                    } else {
+                        false
+                    };
+                    if json_output {
+                        print_json(&json!({
+                            "key": key.to_ascii_lowercase(),
+                            "added": added,
+                        }))?;
+                    } else if added {
+                        println!("Trusted key {}.", key.to_ascii_lowercase());
+                    } else {
+                        println!("Key is already trusted.");
+                    }
+                }
+                TrustCommand::Remove {
+                    key,
+                    json: json_output,
+                } => {
+                    let parsed = parse_public_keys(&key)?;
+                    let removed = if let Some(parsed_key) = parsed.first() {
+                        trust.remove(parsed_key)?
+                    } else {
+                        false
+                    };
+                    if json_output {
+                        print_json(&json!({
+                            "key": key.to_ascii_lowercase(),
+                            "removed": removed,
+                        }))?;
+                    } else if removed {
+                        println!("Revoked key {}.", key.to_ascii_lowercase());
+                    } else {
+                        println!("Key was not stored.");
+                    }
+                }
             }
         }
     }
 
     Ok(ExitCode::SUCCESS)
+}
+
+fn update_trust_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("updates").join("trusted-keys.json")
 }
 
 fn resolve_data_dir(explicit: Option<&Path>) -> Result<PathBuf> {

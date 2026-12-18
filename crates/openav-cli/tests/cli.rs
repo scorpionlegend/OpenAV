@@ -694,22 +694,19 @@ fn publish_update(
     version: &str,
     database: &str,
     signing_key: &SigningKey,
+    next_key: Option<&ed25519_dalek::VerifyingKey>,
 ) -> PathBuf {
-    use ed25519_dalek::Signer;
-
     let source = dir.path().join(format!("source-{version}"));
     fs::create_dir_all(&source).unwrap();
 
-    let mut manifest = UpdateManifest {
-        schema: 1,
-        database_version: version.to_string(),
-        file: "openav.sigdb".to_string(),
-        size: database.len() as u64,
-        sha256: openav_core::hex::encode(Sha256::digest(database.as_bytes()).as_ref()),
-        signature: String::new(),
-    };
-    let signature = signing_key.sign(&manifest.signing_payload());
-    manifest.signature = openav_core::hex::encode(&signature.to_bytes());
+    let manifest = openav_updates::sign_manifest_with_next(
+        signing_key,
+        version,
+        "openav.sigdb",
+        database.as_bytes(),
+        next_key,
+    )
+    .unwrap();
 
     fs::write(
         source.join("manifest.json"),
@@ -743,8 +740,8 @@ fn update_apply_status_and_rollback() {
 
     let database_v1 = update_database("v1", 1);
     let database_v2 = update_database("v2", 2);
-    let source_v1 = publish_update(&dir, "2026.01.01", &database_v1, &signing_key);
-    let source_v2 = publish_update(&dir, "2026.02.01", &database_v2, &signing_key);
+    let source_v1 = publish_update(&dir, "2026.01.01", &database_v1, &signing_key, None);
+    let source_v2 = publish_update(&dir, "2026.02.01", &database_v2, &signing_key, None);
     let public_arg = public_key.to_str().unwrap();
 
     let applied = run([
@@ -798,7 +795,7 @@ fn update_rejects_tampered_manifest() {
     let public_key = write_public_key(&dir, &signing_key);
     let data_dir = dir.path().join("data");
     let database = update_database("v1", 1);
-    let source = publish_update(&dir, "2026.01.01", &database, &signing_key);
+    let source = publish_update(&dir, "2026.01.01", &database, &signing_key, None);
 
     let manifest_path = source.join("manifest.json");
     let mut manifest: UpdateManifest =
@@ -838,7 +835,7 @@ fn scans_use_installed_database_when_data_dir_is_given() {
         "openav-sigdb 2\nname Installed Test\nsha256 {} high malware internal mit Installed.Sig\n",
         sha256_hex(content)
     );
-    let source = publish_update(&dir, "2026.03.01", &database_text, &signing_key);
+    let source = publish_update(&dir, "2026.03.01", &database_text, &signing_key, None);
 
     let applied = run([
         "update",
@@ -1217,4 +1214,128 @@ fn invalid_pattern_rules_exit_two() {
     ]);
     assert_eq!(output.status.code(), Some(2));
     assert!(stderr(&output).contains("invalid pattern rules"));
+}
+
+#[test]
+fn update_trust_supports_automated_key_rotation() {
+    let dir = TempDir::new("update-rotation");
+    let keys_first = dir.path().join("keys-first");
+    let keys_next = dir.path().join("keys-next");
+
+    let first = run([
+        "update",
+        "keygen",
+        "--output",
+        keys_first.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(first.status.success(), "stderr: {}", stderr(&first));
+    let first = json(&first);
+    let first_public = PathBuf::from(first["public_key"].as_str().unwrap());
+    let first_private = PathBuf::from(first["private_key"].as_str().unwrap());
+
+    let next = run([
+        "update",
+        "keygen",
+        "--output",
+        keys_next.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(next.status.success(), "stderr: {}", stderr(&next));
+    let next = json(&next);
+    let next_public_hex = next["public_key_hex"].as_str().unwrap().to_string();
+    let next_private = PathBuf::from(next["private_key"].as_str().unwrap());
+
+    let channel = dir.path().join("channel");
+    fs::create_dir_all(&channel).unwrap();
+    fs::write(channel.join("openav.sigdb"), update_database("v1", 1)).unwrap();
+
+    let signed = run([
+        "update",
+        "sign",
+        "--source",
+        channel.to_str().unwrap(),
+        "--private-key",
+        first_private.to_str().unwrap(),
+        "--version",
+        "2026.07.01",
+        "--next-key",
+        next_public_hex.as_str(),
+    ]);
+    assert!(signed.status.success(), "stderr: {}", stderr(&signed));
+
+    let data_dir = dir.path().join("data");
+    let data_arg = data_dir.to_str().unwrap();
+
+    let applied = run([
+        "update",
+        "apply",
+        "--source",
+        channel.to_str().unwrap(),
+        "--public-key",
+        first_public.to_str().unwrap(),
+        "--data-dir",
+        data_arg,
+        "--json",
+    ]);
+    assert!(applied.status.success(), "stderr: {}", stderr(&applied));
+    assert_eq!(json(&applied)["next_public_key"], next_public_hex);
+
+    // The successor key was stored automatically: sign with it and apply
+    // without passing --public-key.
+    fs::write(channel.join("openav.sigdb"), update_database("v2", 2)).unwrap();
+    let signed = run([
+        "update",
+        "sign",
+        "--source",
+        channel.to_str().unwrap(),
+        "--private-key",
+        next_private.to_str().unwrap(),
+        "--version",
+        "2026.08.01",
+    ]);
+    assert!(signed.status.success(), "stderr: {}", stderr(&signed));
+
+    let applied = run([
+        "update",
+        "apply",
+        "--source",
+        channel.to_str().unwrap(),
+        "--data-dir",
+        data_arg,
+        "--json",
+    ]);
+    assert!(applied.status.success(), "stderr: {}", stderr(&applied));
+    assert_eq!(json(&applied)["version"], "2026.08.01");
+
+    let listed = json(&run([
+        "update",
+        "trust",
+        "list",
+        "--data-dir",
+        data_arg,
+        "--json",
+    ]));
+    assert_eq!(listed["keys"][0]["key"], next_public_hex);
+
+    let removed = run([
+        "update",
+        "trust",
+        "remove",
+        next_public_hex.as_str(),
+        "--data-dir",
+        data_arg,
+    ]);
+    assert!(removed.status.success(), "stderr: {}", stderr(&removed));
+
+    let rejected = run([
+        "update",
+        "apply",
+        "--source",
+        channel.to_str().unwrap(),
+        "--data-dir",
+        data_arg,
+    ]);
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(stderr(&rejected).contains("signature"));
 }

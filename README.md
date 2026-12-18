@@ -38,6 +38,7 @@ antivirus.
 | Real-time filesystem monitoring | Implemented (`openav watch`) |
 | Process monitoring with behavioral scoring | Implemented (`openav monitor`, advisory, polling) |
 | Signed definition updates with rollback | Implemented (`openav update`, directory + HTTP(S) sources, multi-key trust) |
+| Automated signing-key rotation | Implemented (signed key transitions + protected trust store) |
 | On-access protection / kernel enforcement | Planned |
 
 ## Quick start

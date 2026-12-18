@@ -110,6 +110,18 @@ pub fn check_update(
     })
 }
 
+/// Result of a successful update installation.
+#[derive(Debug, Clone)]
+pub struct AppliedUpdate {
+    /// Installed database state.
+    pub state: UpdateState,
+    /// Successor signing key authorized by the manifest, if any.
+    ///
+    /// Callers that manage a [`TrustStore`](crate::TrustStore) should persist
+    /// this key after a successful install to complete automated rotation.
+    pub next_public_key: Option<VerifyingKey>,
+}
+
 /// Verifies, validates, and atomically installs a signed update.
 ///
 /// The previous generation is preserved for [`rollback`].
@@ -122,9 +134,21 @@ pub fn apply_update(
     source: &dyn UpdateSource,
     public_keys: &[VerifyingKey],
     signatures_dir: &Path,
-) -> Result<UpdateState> {
+) -> Result<AppliedUpdate> {
     let manifest = UpdateManifest::parse(&source.read_manifest()?)?;
     manifest.verify(public_keys)?;
+
+    let next_public_key = match &manifest.next_public_key {
+        Some(encoded) => {
+            let bytes = openav_core::hex::decode_exact::<32>(encoded)
+                .ok_or_else(|| update_error("next public key must be 64 hex characters"))?;
+            Some(
+                VerifyingKey::from_bytes(&bytes)
+                    .map_err(|error| update_error(format!("invalid next public key: {error}")))?,
+            )
+        }
+        None => None,
+    };
 
     // The manifest is trusted at this point, but the source still bounds the
     // read by the declared size limits.
@@ -170,7 +194,10 @@ pub fn apply_update(
     let encoded = serde_json::to_vec_pretty(&state)
         .map_err(|error| update_error(format!("could not encode update state: {error}")))?;
     write_atomic(&state_path, &encoded)?;
-    Ok(state)
+    Ok(AppliedUpdate {
+        state,
+        next_public_key,
+    })
 }
 
 /// Rolls back to the previously installed database.
@@ -262,7 +289,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use ed25519_dalek::{Signer, SigningKey};
+    use ed25519_dalek::SigningKey;
 
     use super::{
         CURRENT_DATABASE, STATE_FILE, apply_update, check_update, installed_state, rollback,
@@ -325,19 +352,20 @@ sha256 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb high mal
         SigningKey::from_bytes(&[7u8; 32])
     }
 
-    fn publish(dir: &TempDir, version: &str, database: &str) -> DirectorySource {
-        use sha2::{Digest, Sha256};
-
-        let mut manifest = UpdateManifest {
-            schema: 1,
-            database_version: version.to_string(),
-            file: "openav.sigdb".to_string(),
-            size: database.len() as u64,
-            sha256: openav_core::hex::encode(Sha256::digest(database.as_bytes()).as_ref()),
-            signature: String::new(),
-        };
-        let signature = signing_key().sign(&manifest.signing_payload());
-        manifest.signature = openav_core::hex::encode(&signature.to_bytes());
+    fn publish(
+        dir: &TempDir,
+        version: &str,
+        database: &str,
+        next: Option<&ed25519_dalek::VerifyingKey>,
+    ) -> DirectorySource {
+        let manifest = crate::manifest::sign_manifest_with_next(
+            &signing_key(),
+            version,
+            "openav.sigdb",
+            database.as_bytes(),
+            next,
+        )
+        .unwrap();
         dir.write(
             "source/manifest.json",
             &serde_json::to_vec_pretty(&manifest).unwrap(),
@@ -352,25 +380,26 @@ sha256 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb high mal
         let signatures = dir.path().join("signatures");
         let key = signing_key().verifying_key();
 
-        let source_v1 = publish(&dir, "2026.01.01", DATABASE_V1);
+        let source_v1 = publish(&dir, "2026.01.01", DATABASE_V1, None);
         assert!(installed_state(&signatures).unwrap().is_none());
 
         let check = check_update(&source_v1, std::slice::from_ref(&key), &signatures).unwrap();
         assert!(check.is_newer);
         assert_eq!(check.installed_version, None);
 
-        let state = apply_update(&source_v1, std::slice::from_ref(&key), &signatures).unwrap();
-        assert_eq!(state.version, "2026.01.01");
-        assert_eq!(state.database_name, "Test Database v1");
+        let applied = apply_update(&source_v1, std::slice::from_ref(&key), &signatures).unwrap();
+        assert_eq!(applied.state.version, "2026.01.01");
+        assert_eq!(applied.state.database_name, "Test Database v1");
+        assert!(applied.next_public_key.is_none());
         assert!(signatures.join(CURRENT_DATABASE).is_file());
         assert!(signatures.join(STATE_FILE).is_file());
 
         let check = check_update(&source_v1, std::slice::from_ref(&key), &signatures).unwrap();
         assert!(!check.is_newer);
 
-        let source_v2 = publish(&dir, "2026.02.01", DATABASE_V2);
-        let state = apply_update(&source_v2, std::slice::from_ref(&key), &signatures).unwrap();
-        assert_eq!(state.version, "2026.02.01");
+        let source_v2 = publish(&dir, "2026.02.01", DATABASE_V2, None);
+        let applied = apply_update(&source_v2, std::slice::from_ref(&key), &signatures).unwrap();
+        assert_eq!(applied.state.version, "2026.02.01");
 
         let rolled_back = rollback(&signatures).unwrap();
         assert_eq!(rolled_back.version, "2026.01.01");
@@ -379,10 +408,21 @@ sha256 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb high mal
     }
 
     #[test]
+    fn reports_authorized_next_key() {
+        let dir = TempDir::new("next-key");
+        let signatures = dir.path().join("signatures");
+        let next = SigningKey::from_bytes(&[9u8; 32]).verifying_key();
+        let source = publish(&dir, "2026.03.01", DATABASE_V1, Some(&next));
+
+        let applied = apply_update(&source, &[signing_key().verifying_key()], &signatures).unwrap();
+        assert_eq!(applied.next_public_key, Some(next));
+    }
+
+    #[test]
     fn rejects_unsigned_or_tampered_manifest() {
         let dir = TempDir::new("tamper-manifest");
         let signatures = dir.path().join("signatures");
-        let source = publish(&dir, "2026.01.01", DATABASE_V1);
+        let source = publish(&dir, "2026.01.01", DATABASE_V1, None);
         let key = signing_key().verifying_key();
 
         let manifest_path = dir.path().join("source/manifest.json");
@@ -404,7 +444,7 @@ sha256 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb high mal
     fn rejects_database_that_does_not_match_manifest() {
         let dir = TempDir::new("tamper-database");
         let signatures = dir.path().join("signatures");
-        let source = publish(&dir, "2026.01.01", DATABASE_V1);
+        let source = publish(&dir, "2026.01.01", DATABASE_V1, None);
         let key = signing_key().verifying_key();
 
         dir.write(
@@ -420,7 +460,7 @@ sha256 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb high mal
     fn rejects_revoked_or_wrong_key() {
         let dir = TempDir::new("wrong-key");
         let signatures = dir.path().join("signatures");
-        let source = publish(&dir, "2026.01.01", DATABASE_V1);
+        let source = publish(&dir, "2026.01.01", DATABASE_V1, None);
         let other = SigningKey::from_bytes(&[9u8; 32]);
         assert!(apply_update(&source, &[other.verifying_key()], &signatures).is_err());
     }
@@ -430,7 +470,7 @@ sha256 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb high mal
         let dir = TempDir::new("inconsistent");
         let signatures = dir.path().join("signatures");
         let key = signing_key().verifying_key();
-        let source = publish(&dir, "2026.01.01", DATABASE_V1);
+        let source = publish(&dir, "2026.01.01", DATABASE_V1, None);
         apply_update(&source, std::slice::from_ref(&key), &signatures).unwrap();
 
         fs::write(signatures.join(CURRENT_DATABASE), b"tampered").unwrap();

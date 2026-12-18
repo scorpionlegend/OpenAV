@@ -28,14 +28,17 @@ pub mod install;
 pub mod keygen;
 pub mod manifest;
 pub mod source;
+pub mod trust;
 
 pub use http::HttpSource;
 pub use install::{
-    CURRENT_DATABASE, PREVIOUS_DATABASE, STATE_FILE, UpdateCheck, UpdateState, apply_update,
-    check_update, installed_state, rollback,
+    AppliedUpdate, CURRENT_DATABASE, PREVIOUS_DATABASE, STATE_FILE, UpdateCheck, UpdateState,
+    apply_update, check_update, installed_state, rollback,
 };
 pub use keygen::{GeneratedKeys, generate_keypair};
 pub use manifest::{
     MANIFEST_SCHEMA, UpdateManifest, parse_public_keys, parse_signing_key, sign_manifest,
+    sign_manifest_with_next,
 };
 pub use source::{DirectorySource, UpdateSource};
+pub use trust::{TrustStore, TrustedKey};

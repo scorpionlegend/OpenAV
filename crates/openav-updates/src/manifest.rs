@@ -8,8 +8,11 @@ use openav_core::{OpenAvError, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// Manifest schema understood by this crate.
-pub const MANIFEST_SCHEMA: u32 = 1;
+/// Latest manifest schema understood by this crate.
+pub const MANIFEST_SCHEMA: u32 = 2;
+
+/// Oldest manifest schema still accepted.
+pub const MIN_MANIFEST_SCHEMA: u32 = 1;
 
 /// Largest manifest accepted from a source.
 pub const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
@@ -33,6 +36,11 @@ pub struct UpdateManifest {
     pub size: u64,
     /// SHA-256 digest of the database, lowercase hexadecimal.
     pub sha256: String,
+    /// Optional successor signing key authorized by this manifest.
+    ///
+    /// Requires schema 2 and is covered by the signature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_public_key: Option<String>,
     /// Ed25519 signature over [`UpdateManifest::signing_payload`].
     pub signature: String,
 }
@@ -64,9 +72,9 @@ impl UpdateManifest {
     ///
     /// Returns [`OpenAvError::Update`] describing the first invalid field.
     pub fn validate_shape(&self) -> Result<()> {
-        if self.schema != MANIFEST_SCHEMA {
+        if !(MIN_MANIFEST_SCHEMA..=MANIFEST_SCHEMA).contains(&self.schema) {
             return Err(update_error(format!(
-                "unsupported manifest schema {} (supported: {MANIFEST_SCHEMA})",
+                "unsupported manifest schema {} (supported: {MIN_MANIFEST_SCHEMA}..={MANIFEST_SCHEMA})",
                 self.schema
             )));
         }
@@ -85,6 +93,14 @@ impl UpdateManifest {
         if openav_core::hex::decode_exact::<32>(&self.sha256).is_none() {
             return Err(update_error("manifest SHA-256 must be 64 hex characters"));
         }
+        if let Some(next) = &self.next_public_key {
+            if self.schema < 2 {
+                return Err(update_error("next_public_key requires manifest schema 2"));
+            }
+            if openav_core::hex::decode_exact::<32>(next).is_none() {
+                return Err(update_error("next public key must be 64 hex characters"));
+            }
+        }
         if openav_core::hex::decode_exact::<64>(&self.signature).is_none() {
             return Err(update_error(
                 "manifest signature must be 128 hex characters",
@@ -95,7 +111,7 @@ impl UpdateManifest {
 
     /// Canonical bytes covered by the signature.
     ///
-    /// Signers must use exactly this construction:
+    /// Schema 1 signers use:
     ///
     /// ```text
     /// openav-update-v1
@@ -104,16 +120,38 @@ impl UpdateManifest {
     /// <size>
     /// <sha256, lowercase>
     /// ```
+    ///
+    /// Schema 2 adds the successor key (`-` when absent):
+    ///
+    /// ```text
+    /// openav-update-v2
+    /// <database_version>
+    /// <file>
+    /// <size>
+    /// <sha256, lowercase>
+    /// <next_public_key, lowercase, or ->
+    /// ```
     #[must_use]
     pub fn signing_payload(&self) -> Vec<u8> {
-        format!(
-            "openav-update-v1\n{}\n{}\n{}\n{}",
-            self.database_version,
-            self.file,
-            self.size,
-            self.sha256.to_ascii_lowercase()
-        )
-        .into_bytes()
+        let sha256 = self.sha256.to_ascii_lowercase();
+        if self.schema == 1 {
+            format!(
+                "openav-update-v1\n{}\n{}\n{}\n{}",
+                self.database_version, self.file, self.size, sha256
+            )
+            .into_bytes()
+        } else {
+            let next = self
+                .next_public_key
+                .as_deref()
+                .unwrap_or("-")
+                .to_ascii_lowercase();
+            format!(
+                "openav-update-v2\n{}\n{}\n{}\n{}\n{}",
+                self.database_version, self.file, self.size, sha256, next
+            )
+            .into_bytes()
+        }
     }
 
     /// Verifies the manifest signature against any trusted public key.
@@ -167,7 +205,7 @@ impl UpdateManifest {
     }
 }
 
-/// Builds and signs a manifest for `database_bytes`.
+/// Builds and signs a manifest without a successor key.
 ///
 /// # Errors
 ///
@@ -178,12 +216,35 @@ pub fn sign_manifest(
     file_name: &str,
     database_bytes: &[u8],
 ) -> Result<UpdateManifest> {
+    sign_manifest_with_next(
+        signing_key,
+        database_version,
+        file_name,
+        database_bytes,
+        None,
+    )
+}
+
+/// Builds and signs a schema 2 manifest, optionally authorizing a successor
+/// signing key for automated rotation.
+///
+/// # Errors
+///
+/// Returns an error when the version, file name, or successor key is invalid.
+pub fn sign_manifest_with_next(
+    signing_key: &SigningKey,
+    database_version: &str,
+    file_name: &str,
+    database_bytes: &[u8],
+    next_public_key: Option<&VerifyingKey>,
+) -> Result<UpdateManifest> {
     let mut manifest = UpdateManifest {
         schema: MANIFEST_SCHEMA,
         database_version: database_version.to_string(),
         file: file_name.to_string(),
         size: database_bytes.len() as u64,
         sha256: openav_core::hex::encode(Sha256::digest(database_bytes).as_ref()),
+        next_public_key: next_public_key.map(|key| openav_core::hex::encode(key.as_bytes())),
         signature: String::new(),
     };
     let signature = signing_key.sign(&manifest.signing_payload());
@@ -294,7 +355,10 @@ fn update_error(reason: impl Into<String>) -> OpenAvError {
 mod tests {
     use ed25519_dalek::{Signer, SigningKey};
 
-    use super::{UpdateManifest, parse_public_keys, parse_signing_key, sign_manifest};
+    use super::{
+        UpdateManifest, parse_public_keys, parse_signing_key, sign_manifest,
+        sign_manifest_with_next,
+    };
 
     fn signing_key() -> SigningKey {
         SigningKey::from_bytes(&[7u8; 32])
@@ -307,6 +371,7 @@ mod tests {
             file: "openav.sigdb".to_string(),
             size: 42,
             sha256: "ab".repeat(32),
+            next_public_key: None,
             signature: String::new(),
         }
     }
@@ -408,6 +473,36 @@ mod tests {
 
         assert!(parse_signing_key("# no key\n").is_err());
         assert!(parse_signing_key("zz").is_err());
+    }
+
+    #[test]
+    fn schema_two_covers_next_key_in_signature() {
+        let next = SigningKey::from_bytes(&[9u8; 32]).verifying_key();
+        let manifest = sign_manifest_with_next(
+            &signing_key(),
+            "2026.06.01",
+            "openav.sigdb",
+            b"data",
+            Some(&next),
+        )
+        .unwrap();
+        assert_eq!(manifest.schema, 2);
+        assert_eq!(
+            manifest.next_public_key,
+            Some(openav_core::hex::encode(next.as_bytes()))
+        );
+        manifest.verify(&[signing_key().verifying_key()]).unwrap();
+
+        let mut tampered = manifest.clone();
+        tampered.next_public_key = Some("cd".repeat(32));
+        assert!(tampered.verify(&[signing_key().verifying_key()]).is_err());
+    }
+
+    #[test]
+    fn next_key_requires_schema_two() {
+        let mut manifest = manifest();
+        manifest.next_public_key = Some("ab".repeat(32));
+        assert!(manifest.validate_shape().is_err());
     }
 
     #[test]

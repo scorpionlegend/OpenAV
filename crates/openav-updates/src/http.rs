@@ -174,6 +174,7 @@ mod tests {
             file: "../escape.sigdb".to_string(),
             size: 1,
             sha256: "ab".repeat(32),
+            next_public_key: None,
             signature: "cd".repeat(64),
         };
         assert!(source.read_database(&manifest).is_err());

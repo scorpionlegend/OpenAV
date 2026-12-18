@@ -68,18 +68,46 @@ excludes `*.key`).
 
 ## Key rotation
 
-Trust files may contain several public keys; a manifest is accepted when any
-one verifies.
+Two mechanisms work together.
 
-1. Add the new public key to every distributed trust file while the old key
-   is still active.
-2. Wait for consumers to adopt the updated trust file.
-3. Start signing with the new key.
-4. Remove the old key after the transition.
+### Signed transitions (automatic)
 
-There is no automatic key distribution: shipping keys is an out-of-band step
-by design. The built-in trust anchor compiled into the CLI can only rotate
-through a new release, so keep the current key active until users upgrade.
+A schema 2 manifest can carry `next_public_key`, covered by the signature.
+When `openav update apply` installs such an update, it adds that key to the
+trust store at `<data dir>/updates/trusted-keys.json`. Future updates signed
+by the successor key verify automatically, with no flags or manual
+distribution.
+
+The trust store is protected with owner-only permissions on Unix (0600 file,
+0700 directory); on Windows it inherits user-profile ACLs. Anyone who can
+write it can defeat update verification, so protect it and back it up.
+
+### Manual trust files
+
+`--public-key` accepts a file with several keys (blank lines and `#` comments
+allowed); a manifest verifies when any key matches. Use this for initial
+setup, recovery, and overlapping trust during a transition.
+
+### Rotation procedure
+
+1. Generate the successor key (`openav update keygen --output <dir>`) and keep
+   the private key offline.
+2. Publish an update signed by the current key with
+   `--next-key <successor-public-hex>`.
+3. Clients that apply it trust the successor automatically.
+4. Start signing with the successor key.
+5. Revoke the old key (`openav update trust remove <old>`) after the
+   transition.
+
+`openav update trust list` shows stored keys and `openav update trust add`
+exists for recovery.
+
+### Limits
+
+- Initial trust is still out of band: a key must already be trusted.
+- A stolen current key can authorize an attacker's successor; revocation and
+  incident response are manual.
+- The compiled-in channel anchor can only change through a new release.
 
 ## Current channel contents
 
