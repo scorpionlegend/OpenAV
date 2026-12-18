@@ -34,6 +34,16 @@ use openav_watch::{WatchConfig, WatchEventKind, watch};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
+/// Signature update channel operated by the OpenAV project.
+const DEFAULT_UPDATE_CHANNEL: &str = "https://scorpionlegend.github.io/OpenAV/updates";
+
+/// Trusted public key for the default channel.
+///
+/// Rotating this anchor requires shipping a new release; user-supplied trust
+/// files can carry additional keys in the meantime.
+const DEFAULT_UPDATE_PUBLIC_KEY: &str =
+    "6bc52ddb96dbac1d4c1e5c24c28a1663868e708803ffb6e993f25571cc1cb30c";
+
 #[derive(Debug, Parser)]
 #[command(
     name = "openav",
@@ -225,10 +235,10 @@ enum UpdateCommand {
     Check {
         /// Directory or HTTP(S) URL containing manifest.json and the database
         #[arg(long, value_name = "PATH|URL")]
-        source: String,
-        /// Trusted Ed25519 public key file (one or more keys, 64 hex chars each)
+        source: Option<String>,
+        /// Trusted Ed25519 public key file (defaults to the built-in channel key)
         #[arg(long, value_name = "PATH")]
-        public_key: PathBuf,
+        public_key: Option<PathBuf>,
         /// Emit machine-readable JSON
         #[arg(long)]
         json: bool,
@@ -237,10 +247,10 @@ enum UpdateCommand {
     Apply {
         /// Directory or HTTP(S) URL containing manifest.json and the database
         #[arg(long, value_name = "PATH|URL")]
-        source: String,
-        /// Trusted Ed25519 public key file (one or more keys, 64 hex chars each)
+        source: Option<String>,
+        /// Trusted Ed25519 public key file (defaults to the built-in channel key)
         #[arg(long, value_name = "PATH")]
-        public_key: PathBuf,
+        public_key: Option<PathBuf>,
         /// Emit machine-readable JSON
         #[arg(long)]
         json: bool,
@@ -997,8 +1007,11 @@ fn update_command(command: UpdateCommand, data_dir: Option<&Path>) -> Result<Exi
             public_key,
             json: json_output,
         } => {
-            let keys = parse_public_keys(&std::fs::read_to_string(&public_key)?)?;
-            let source = update_source(&source)?;
+            let keys = match public_key.as_deref() {
+                Some(path) => parse_public_keys(&std::fs::read_to_string(path)?)?,
+                None => parse_public_keys(DEFAULT_UPDATE_PUBLIC_KEY)?,
+            };
+            let source = update_source(source.as_deref().unwrap_or(DEFAULT_UPDATE_CHANNEL))?;
             let check = check_update(source.as_ref(), &keys, &signatures_dir)?;
             if json_output {
                 print_json(&json!({
@@ -1026,8 +1039,11 @@ fn update_command(command: UpdateCommand, data_dir: Option<&Path>) -> Result<Exi
             public_key,
             json: json_output,
         } => {
-            let keys = parse_public_keys(&std::fs::read_to_string(&public_key)?)?;
-            let source = update_source(&source)?;
+            let keys = match public_key.as_deref() {
+                Some(path) => parse_public_keys(&std::fs::read_to_string(path)?)?,
+                None => parse_public_keys(DEFAULT_UPDATE_PUBLIC_KEY)?,
+            };
+            let source = update_source(source.as_deref().unwrap_or(DEFAULT_UPDATE_CHANNEL))?;
             let state = apply_update(source.as_ref(), &keys, &signatures_dir)?;
             let database_path = signatures_dir.join(openav_updates::CURRENT_DATABASE);
             if json_output {

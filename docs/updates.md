@@ -22,17 +22,20 @@ parser before installation.
 
 ## Applying an update
 
+The channel URL and its trust key are compiled into the CLI, so no flags are
+needed:
+
 ```sh
-openav update check \
-  --source https://scorpionlegend.github.io/OpenAV/updates \
-  --public-key ./openav-update.pub
+openav update check
+openav update apply
+openav update status
+```
 
-openav update apply \
-  --source https://scorpionlegend.github.io/OpenAV/updates \
-  --public-key ./openav-update.pub \
-  --data-dir ./openav-data
+Override the source or trust file for mirrors and custom deployments:
 
-openav update status --data-dir ./openav-data
+```sh
+openav update check --source ./mirror --public-key ./trusted.pub
+openav update apply --source https://mirror.example.com/openav --public-key ./trusted.pub --data-dir ./openav-data
 ```
 
 Without `--data-dir` the platform default directory is used. Scans use the
@@ -75,7 +78,8 @@ one verifies.
 4. Remove the old key after the transition.
 
 There is no automatic key distribution: shipping keys is an out-of-band step
-by design.
+by design. The built-in trust anchor compiled into the CLI can only rotate
+through a new release, so keep the current key active until users upgrade.
 
 ## Current channel contents
 

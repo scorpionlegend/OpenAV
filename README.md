@@ -73,11 +73,13 @@ openav watch ./downloads --recursive
 # Monitor new processes and score their behavior
 openav monitor
 
-# Verify and install a signed signature database update
-openav update check --source ./update --public-key ./trusted.pub
-openav update apply --source ./update --public-key ./trusted.pub
-# --source also accepts an https:// base URL
+# Verify and install updates from the default signed channel
+openav update check
+openav update apply
 openav update status
+
+# Override the source or trust key when needed
+openav update check --source ./mirror --public-key ./trusted.pub
 
 # Database and engine status
 openav signatures info
