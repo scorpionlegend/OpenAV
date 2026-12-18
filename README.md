@@ -5,12 +5,13 @@ designed as a reusable engine that applications can embed, with a CLI
 (`openav`) for testing and day-to-day use.
 
 **Status: development preview.** Phases 1-6 are complete. Phase 7 is partially
-implemented: real-time filesystem monitoring and signed definition updates are
-available, while process monitoring, behavioral detection, and on-access
-protection are not. OpenAV performs SHA-256 signature scanning plus
-explainable heuristic scoring, with safe on-demand file analysis and a
-verified quarantine. Heuristic findings are advisory and never trigger
-automatic deletion. It is **not** a substitute for a production antivirus.
+implemented: real-time filesystem monitoring, advisory process/behavioral
+monitoring, and signed definition updates are available, while on-access
+protection and hosted update delivery are not. OpenAV performs SHA-256
+signature scanning plus explainable heuristic scoring, with safe on-demand
+file analysis and a verified quarantine. Heuristic findings are advisory and
+never trigger automatic deletion. It is **not** a substitute for a production
+antivirus.
 
 ## Features
 
@@ -29,8 +30,9 @@ automatic deletion. It is **not** a substitute for a production antivirus.
 | Heuristic scoring and confidence | Implemented (advisory, explainable) |
 | Quarantine, threat history, restoration | Implemented (verified, explicit actions) |
 | Real-time filesystem monitoring | Implemented (`openav watch`) |
+| Process monitoring with behavioral scoring | Implemented (`openav monitor`, advisory, polling) |
 | Signed definition updates with rollback | Implemented (`openav update`, directory source) |
-| Process monitoring / behavioral detection / on-access protection | Planned |
+| On-access protection / kernel enforcement | Planned |
 
 ## Quick start
 
@@ -65,6 +67,9 @@ openav history list
 
 # Watch a directory and scan files as they change
 openav watch ./downloads --recursive
+
+# Monitor new processes and score their behavior
+openav monitor
 
 # Verify and install a signed signature database update
 openav update check --source ./update --public-key ./trusted.pub
@@ -115,6 +120,7 @@ OpenAV/
 │   ├── openav-threats/   # quarantine vault + threat history
 │   ├── openav-watch/     # real-time filesystem monitoring
 │   ├── openav-updates/   # signed definition updates
+│   ├── openav-behavior/  # process monitoring + behavioral rules
 │   └── openav-cli/       # the `openav` binary
 ├── rules/signatures/     # built-in signature database
 ├── tests/                # cross-crate assets (workspace-level)
@@ -152,7 +158,8 @@ for detection in &report.detections {
 - Heuristics are advisory and can produce false positives or negatives.
 - Quarantine relies on per-user filesystem permissions rather than
   encryption at rest; it is not a substitute for full-disk encryption.
-- Process monitoring and behavioral detection are not implemented yet.
+- Process monitoring polls the process table and can miss very short-lived
+  processes; behavioral findings are advisory and block nothing.
 - Real-time monitoring reacts to filesystem events; it is not on-access
   blocking protection and there is no kernel driver.
 - Definition updates are verified and installed locally, but an HTTPS

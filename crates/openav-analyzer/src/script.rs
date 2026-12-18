@@ -204,10 +204,10 @@ fn detect_language(
     if let Some((interpreter, language)) = from_shebang(text) {
         return Some((language, ScriptDetectionSource::Shebang, Some(interpreter)));
     }
-    if let Some(path) = path {
-        if let Some(language) = from_extension(path) {
-            return Some((language, ScriptDetectionSource::Extension, None));
-        }
+    if let Some(path) = path
+        && let Some(language) = from_extension(path)
+    {
+        return Some((language, ScriptDetectionSource::Extension, None));
     }
     if let Some(language) = from_content(text) {
         return Some((language, ScriptDetectionSource::Content, None));
@@ -227,10 +227,9 @@ fn from_shebang(text: &str) -> Option<(String, ScriptLanguage)> {
         .file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| name == "env")
+        && let Some(next) = parts.next()
     {
-        if let Some(next) = parts.next() {
-            interpreter = next;
-        }
+        interpreter = next;
     }
     let language = language_from_interpreter(interpreter)?;
     let interpreter: String = interpreter.chars().take(MAX_INTERPRETER_LENGTH).collect();

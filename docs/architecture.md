@@ -12,7 +12,8 @@ openav-core
 ├── openav-signatures ◀── openav-updates
 ├── openav-analyzer ──▶ openav-heuristics
 ├── openav-threats
-└── openav-watch
+├── openav-watch
+└── openav-behavior
 
 openav-cli ──▶ every engine crate above
 ```
@@ -102,6 +103,17 @@ only changed files through the normal `Scanner`, so real-time scanning reuses
 the same bounded hashing and detectors. This is filesystem event monitoring,
 not on-access blocking; process monitoring and behavioral detection remain
 unimplemented.
+
+## Process and behavioral monitoring
+
+`openav-behavior` polls the operating-system process table through `sysinfo`
+and evaluates weighted rules over each newly observed process: executable
+location (temp/downloads), encoded or hidden PowerShell, script hosts that
+combine network access with dynamic execution, living-off-the-land download
+tools, masquerading system binary names, and double extensions. Every finding
+lists the rules that contributed and is advisory: nothing is terminated,
+suspended, or blocked. Polling can miss very short-lived processes, and the
+rule weights are intentionally conservative.
 
 ## Definition updates
 

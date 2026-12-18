@@ -89,7 +89,17 @@ fn help_lists_commands() {
     let output = run(["--help"]);
     assert!(output.status.success());
     let text = stdout(&output);
-    for command in ["scan", "signatures", "status"] {
+    for command in [
+        "scan",
+        "analyze",
+        "quarantine",
+        "history",
+        "watch",
+        "monitor",
+        "update",
+        "signatures",
+        "status",
+    ] {
         assert!(text.contains(command), "help should mention {command}");
     }
 }
@@ -810,4 +820,70 @@ fn update_rejects_tampered_manifest() {
     ]);
     assert_eq!(output.status.code(), Some(2));
     assert!(stderr(&output).contains("signature"));
+}
+
+#[test]
+fn scans_use_installed_database_when_data_dir_is_given() {
+    let dir = TempDir::new("installed-db");
+    let signing_key = SigningKey::from_bytes(&[7u8; 32]);
+    let public_key = write_public_key(&dir, &signing_key);
+    let data_dir = dir.path().join("data");
+    let data_arg = data_dir.to_str().unwrap();
+
+    let content = b"installed database fixture";
+    let file = dir.write("sample.bin", content);
+    let database_text = format!(
+        "openav-sigdb 2\nname Installed Test\nsha256 {} high malware internal mit Installed.Sig\n",
+        sha256_hex(content)
+    );
+    let source = publish_update(&dir, "2026.03.01", &database_text, &signing_key);
+
+    let applied = run([
+        "update",
+        "apply",
+        "--source",
+        source.to_str().unwrap(),
+        "--public-key",
+        public_key.to_str().unwrap(),
+        "--data-dir",
+        data_arg,
+    ]);
+    assert!(applied.status.success(), "stderr: {}", stderr(&applied));
+
+    let output = run([
+        "scan",
+        "file",
+        file.to_str().unwrap(),
+        "--data-dir",
+        data_arg,
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let value = json(&output);
+    assert_eq!(
+        value["report"]["detections"][0]["threat_name"],
+        "Installed.Sig"
+    );
+}
+
+#[test]
+fn monitor_runs_for_a_bounded_duration() {
+    let output = run([
+        "monitor",
+        "--duration",
+        "1",
+        "--interval-ms",
+        "100",
+        "--json",
+    ]);
+    assert!(
+        matches!(output.status.code(), Some(0) | Some(1)),
+        "stderr: {}",
+        stderr(&output)
+    );
+    for line in stdout(&output).lines() {
+        let value: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert!(value["detection"]["threat_name"].is_string());
+        assert!(value["process"]["pid"].is_number());
+    }
 }

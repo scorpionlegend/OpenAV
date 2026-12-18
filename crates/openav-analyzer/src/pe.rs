@@ -311,16 +311,16 @@ pub(crate) fn indicators(info: &PeInfo) -> Vec<Indicator> {
                 ),
             ));
         }
-        if let Some(entropy) = section.entropy {
-            if entropy >= HIGH_ENTROPY_THRESHOLD {
-                indicators.push(Indicator::new(
-                    IndicatorKind::PeHighEntropySection,
-                    format!(
-                        "section '{}' has entropy {entropy:.2} over {} bytes (possible packing or encryption)",
-                        section.name, section.raw_size
-                    ),
-                ));
-            }
+        if let Some(entropy) = section.entropy
+            && entropy >= HIGH_ENTROPY_THRESHOLD
+        {
+            indicators.push(Indicator::new(
+                IndicatorKind::PeHighEntropySection,
+                format!(
+                    "section '{}' has entropy {entropy:.2} over {} bytes (possible packing or encryption)",
+                    section.name, section.raw_size
+                ),
+            ));
         }
     }
 

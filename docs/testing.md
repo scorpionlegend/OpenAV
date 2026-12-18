@@ -20,7 +20,11 @@ Test coverage by area:
 | threats | quarantine round-trip, integrity failure, restore overwrite refusal, removal, false-positive updates, path-traversal IDs, Unix vault permissions |
 | watch | debounce windows, live filesystem event delivery, invalid paths |
 | updates | manifest signing and verification, tamper rejection, wrong key, atomic install, rollback, inconsistent state detection, directory source |
-| CLI | version/help, status, clean scan, signature match with exit code 1, JSON shape, recursion, exclusions, file analysis, quarantine and history workflows, signed update apply/rollback, heuristic quarantine opt-in, error exit codes |
+| behavior | behavioral rule matching, thresholds, score caps, masquerading and double-extension rules |
+| CLI | version/help, status, clean scan, signature match with exit code 1, JSON shape, recursion, exclusions, file analysis, quarantine and history workflows, signed update apply/rollback, installed-database scans, heuristic quarantine opt-in, bounded process monitor run, error exit codes |
+
+Continuous integration (`.github/workflows/ci.yml`) runs formatting, clippy
+with warnings denied, and the full test suite on Windows, Linux, and macOS.
 
 Tests create fixtures in a unique temporary directory and remove them on
 drop. No live malware is used or required.

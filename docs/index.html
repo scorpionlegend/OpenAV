@@ -832,7 +832,7 @@ section:first-of-type { border-top: 0; }
 
       <div class="announcement">
         <span class="badge new">New</span>
-        <span>Phase 7 in progress: real-time watching and signed updates are live.</span>
+        <span>Phase 7 in progress: watching, process monitoring, signed updates.</span>
         <a href="#status">See status <span aria-hidden="true">→</span></a>
       </div>
 
@@ -971,6 +971,7 @@ section:first-of-type { border-top: 0; }
               <tr><td><code>openav signatures add &lt;file&gt; --db &lt;path&gt; --name ...</code></td><td>Record a hash with source and license provenance.</td></tr>
               <tr><td><code>openav signatures merge &lt;db...&gt; --output &lt;path&gt;</code></td><td>Combine databases with an explicit conflict policy.</td></tr>
               <tr><td><code>openav watch &lt;path&gt; [--recursive]</code></td><td>Scan files as they change on disk.</td></tr>
+              <tr><td><code>openav monitor</code></td><td>Score the behavior of newly started processes.</td></tr>
               <tr><td><code>openav update check | apply | status | rollback</code></td><td>Verify and install signed signature updates.</td></tr>
               <tr><td><code>openav signatures info</code></td><td>Inspect the loaded signature database.</td></tr>
               <tr><td><code>openav analyze file &lt;path&gt;</code></td><td>Inspect format, headers, and indicators without executing.</td></tr>
@@ -1040,6 +1041,7 @@ section:first-of-type { border-top: 0; }
 │   ├── <span class="node">openav-threats</span>    <span class="dim">quarantine · history</span>
 │   ├── <span class="node">openav-watch</span>      <span class="dim">real-time filesystem events</span>
 │   ├── <span class="node">openav-updates</span>    <span class="dim">signed definitions</span>
+│   ├── <span class="node">openav-behavior</span>   <span class="dim">process · behavioral rules</span>
 │   └── <span class="node">openav-cli</span>        <span class="dim">the openav binary</span>
 ├── <span class="node">rules/signatures/</span>  <span class="dim">built-in database</span>
 ├── <span class="node">docs/</span>              <span class="dim">architecture · security · formats</span>
@@ -1122,16 +1124,17 @@ section:first-of-type { border-top: 0; }
           <tr><td class="phase">04</td><td>PE / ELF / Mach-O analysis, script inspection</td><td><span class="check">[x]</span> implemented</td></tr>
           <tr><td class="phase">05</td><td>Heuristic rules, confidence scoring, explanations</td><td><span class="check">[x]</span> implemented</td></tr>
           <tr><td class="phase">06</td><td>Threat history, quarantine, restoration</td><td><span class="check">[x]</span> implemented</td></tr>
-          <tr><td class="phase">07</td><td>Real-time &amp; behavioral detection, secure updates</td><td><span class="partial">[~]</span> partial: watch + signed updates</td></tr>
+          <tr><td class="phase">07</td><td>Real-time &amp; behavioral detection, secure updates</td><td><span class="partial">[~]</span> partial: watch, monitor, signed updates</td></tr>
         </tbody>
       </table>
 
       <div class="callout">
         <strong>Development preview.</strong> OpenAV is not production-ready antivirus.
         It performs SHA-256 signature scanning, advisory heuristic scoring,
-        explicit quarantine actions, filesystem watching, and signed updates;
-        process monitoring, behavioral detection, and on-access protection are
-        not implemented yet. It does not claim protection it cannot deliver.
+        explicit quarantine actions, filesystem watching, advisory process and
+        behavioral monitoring, and signed updates; on-access protection and
+        hosted update delivery are not implemented yet. It does not claim
+        protection it cannot deliver.
       </div>
 
       <div class="terminal" style="margin-top: 1.5rem;">
@@ -1151,7 +1154,8 @@ section:first-of-type { border-top: 0; }
 <span class="out">Threat management: quarantine + history available</span>
 <span class="out">Data directory: /home/user/.local/share/openav</span>
 <span class="out">Real-time monitoring: available (openav watch &lt;path&gt;)</span>
-<span class="out">Behavioral / process detection: not implemented</span>
+<span class="out">Process monitoring: available (openav monitor)</span>
+<span class="out">Behavioral detection: enabled (rule-based, advisory)</span>
 <span class="out">Definition updates: signed manifests (openav update)</span>
 <span class="out">On-access protection: not available</span>
 <span class="gap"></span>
@@ -1177,6 +1181,7 @@ section:first-of-type { border-top: 0; }
 │   ├── openav-threats     <span class="dim">quarantine + history</span>
 │   ├── openav-watch       <span class="dim">real-time monitoring</span>
 │   ├── openav-updates     <span class="dim">signed definitions</span>
+│   ├── openav-behavior    <span class="dim">process + behavior rules</span>
 │   └── openav-cli         <span class="dim">the openav command</span>
 ├── <span class="hl">rules/signatures</span>     <span class="dim">built-in database</span>
 ├── <span class="hl">docs</span>                 <span class="dim">architecture · security · formats</span>

@@ -9,9 +9,11 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 use clap::{Args, Parser, Subcommand};
 use openav_analyzer::{FileAnalysis, analyze_with_path};
+use openav_behavior::{BehaviorEngine, ProcessMonitor};
 use openav_core::{
     Detection, OpenAvError, Result, ScanConfig, ScanReport, Severity, ThreatClassification,
 };
@@ -74,6 +76,8 @@ enum Command {
     },
     /// Watch a directory and scan files as they change
     Watch(WatchArgs),
+    /// Monitor new processes and score their behavior
+    Monitor(MonitorArgs),
     /// Check, install, or roll back signature database updates
     Update {
         #[command(subcommand)]
@@ -194,6 +198,19 @@ struct WatchArgs {
     /// Print clean files as well as detections
     #[arg(long, short)]
     verbose: bool,
+}
+
+#[derive(Debug, Args)]
+struct MonitorArgs {
+    /// Stop after this many seconds (default: run until interrupted)
+    #[arg(long, value_name = "SECONDS")]
+    duration: Option<u64>,
+    /// Polling interval in milliseconds
+    #[arg(long, default_value_t = 500, value_name = "MS")]
+    interval_ms: u64,
+    /// Emit one JSON object per finding
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -412,7 +429,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         },
         Command::Quarantine { command } => quarantine_command(command, data_dir.as_deref()),
         Command::History { command } => history_command(command, data_dir.as_deref()),
-        Command::Watch(args) => watch_command(args),
+        Command::Watch(args) => watch_command(args, data_dir.as_deref()),
+        Command::Monitor(args) => monitor_command(args),
         Command::Update { command } => update_command(command, data_dir.as_deref()),
         Command::Signatures { command } => signatures_command(command),
         Command::Status { json } => status(json),
@@ -588,7 +606,7 @@ fn execute_scan(
     directory: bool,
     data_dir: Option<&Path>,
 ) -> Result<ExitCode> {
-    let database = load_signatures(options.signatures.as_deref())?;
+    let database = load_signatures(options.signatures.as_deref(), data_dir)?;
     let signature_detector = SignatureDetector::new(database);
     let heuristic_detector = HeuristicDetector::with_default_rules();
     let mut scanner = Scanner::new(config)?;
@@ -783,8 +801,8 @@ fn history_command(command: HistoryCommand, data_dir: Option<&Path>) -> Result<E
     Ok(ExitCode::SUCCESS)
 }
 
-fn watch_command(args: WatchArgs) -> Result<ExitCode> {
-    let database = load_signatures(args.signatures.as_deref())?;
+fn watch_command(args: WatchArgs, data_dir: Option<&Path>) -> Result<ExitCode> {
+    let database = load_signatures(args.signatures.as_deref(), data_dir)?;
     let signature_detector = SignatureDetector::new(database);
     let heuristic_detector = if args.no_heuristics {
         None
@@ -853,6 +871,71 @@ fn watch_command(args: WatchArgs) -> Result<ExitCode> {
     loop {
         std::thread::sleep(std::time::Duration::from_secs(3600));
     }
+}
+
+fn monitor_command(args: MonitorArgs) -> Result<ExitCode> {
+    let engine = BehaviorEngine::default();
+    let mut monitor = ProcessMonitor::new()?;
+    // Pre-existing processes are not "new behavior".
+    monitor.prime();
+
+    if !args.json {
+        println!(
+            "Monitoring new processes ({} ms interval). Press Ctrl+C to stop.",
+            args.interval_ms
+        );
+    }
+
+    let interval = Duration::from_millis(args.interval_ms.max(50));
+    let deadline = args
+        .duration
+        .map(|seconds| Instant::now() + Duration::from_secs(seconds));
+    let mut checked = 0u64;
+    let mut findings = 0u64;
+
+    loop {
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            break;
+        }
+        std::thread::sleep(interval);
+        for process in monitor.poll() {
+            checked += 1;
+            let Some(detection) = engine.detection(&process) else {
+                continue;
+            };
+            findings += 1;
+            if args.json {
+                let line = serde_json::to_string(&json!({
+                    "process": process,
+                    "detection": detection,
+                }))
+                .map_err(|error| {
+                    OpenAvError::scan(format!("could not encode JSON output: {error}"))
+                })?;
+                println!("{line}");
+            } else {
+                println!(
+                    "[{}] {} (pid {})",
+                    detection.severity.as_str().to_uppercase(),
+                    detection.threat_name,
+                    process.pid
+                );
+                if let Some(executable) = &process.executable {
+                    println!("  path: {}", executable.display());
+                }
+                println!("  reason: {}", detection.explanation);
+            }
+        }
+    }
+
+    if !args.json {
+        println!("Checked {checked} new process(es); {findings} finding(s).");
+    }
+    Ok(if findings > 0 {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    })
 }
 
 fn update_command(command: UpdateCommand, data_dir: Option<&Path>) -> Result<ExitCode> {
@@ -967,11 +1050,19 @@ fn resolve_data_dir(explicit: Option<&Path>) -> Result<PathBuf> {
     }
 }
 
-fn load_signatures(path: Option<&Path>) -> Result<SignatureDatabase> {
-    match path {
-        Some(path) => SignatureDatabase::load(path),
-        None => SignatureDatabase::builtin(),
+fn load_signatures(path: Option<&Path>, data_dir: Option<&Path>) -> Result<SignatureDatabase> {
+    if let Some(path) = path {
+        return SignatureDatabase::load(path);
     }
+    if let Some(data_dir) = data_dir {
+        let installed = data_dir
+            .join("signatures")
+            .join(openav_updates::CURRENT_DATABASE);
+        if installed.is_file() {
+            return SignatureDatabase::load(&installed);
+        }
+    }
+    SignatureDatabase::builtin()
 }
 
 fn signatures_command(command: SignaturesCommand) -> Result<ExitCode> {
@@ -1242,8 +1333,8 @@ fn status(json_output: bool) -> Result<ExitCode> {
             "threat_management": true,
             "data_directory": data_directory,
             "real_time_monitoring": true,
-            "behavioral_detection": false,
-            "process_monitoring": false,
+            "behavioral_detection": true,
+            "process_monitoring": true,
             "definition_updates": true,
             "real_time_protection": false,
         }))?;
@@ -1265,7 +1356,8 @@ fn status(json_output: bool) -> Result<ExitCode> {
                 .unwrap_or("not determined (set OPENAV_DATA_DIR)")
         );
         println!("Real-time monitoring: available (openav watch <path>)");
-        println!("Behavioral / process detection: not implemented");
+        println!("Process monitoring: available (openav monitor)");
+        println!("Behavioral detection: enabled (rule-based, advisory)");
         println!("Definition updates: signed manifests (openav update)");
         println!("On-access protection: not available");
         println!();

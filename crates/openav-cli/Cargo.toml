@@ -20,6 +20,7 @@ openav-heuristics = { workspace = true }
 openav-threats = { workspace = true }
 openav-watch = { workspace = true }
 openav-updates = { workspace = true }
+openav-behavior = { workspace = true }
 clap = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

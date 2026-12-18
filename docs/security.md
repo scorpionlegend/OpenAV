@@ -39,6 +39,9 @@ model, and known limitations.
   database, installed atomically, and the previous generation is kept for
   rollback.
 
+- **No process interference.** Behavioral monitoring only reads process
+  metadata; it never terminates, suspends, or modifies a process.
+
 ## Threat model
 
 Assets:
@@ -72,9 +75,9 @@ Adversaries and hazards:
   an HTTPS source, hosted update channel, and key rotation are not
   implemented. Scans still use the built-in database unless `--signatures`
   points elsewhere.
-- Real-time monitoring is filesystem-event based and does not block opens or
-  executions. Process monitoring and behavioral detection are not
-  implemented.
+- Monitoring is advisory: filesystem watching and process polling do not
+  block opens, execution, or process starts. There is no kernel driver, and
+  very short-lived processes can be missed between polls.
 - Reparse points / junctions on Windows are treated as symlinks by
   `file_type().is_symlink()` in most cases, but exotic filesystem objects may
   appear as other file types and are skipped as non-regular files.

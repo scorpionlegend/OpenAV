@@ -42,18 +42,18 @@ impl DataPaths {
 /// `OPENAV_DATA_DIR` overrides the platform default.
 #[must_use]
 pub fn default_data_dir() -> Option<PathBuf> {
-    if let Some(explicit) = std::env::var_os("OPENAV_DATA_DIR") {
-        if !explicit.is_empty() {
-            return Some(PathBuf::from(explicit));
-        }
+    if let Some(explicit) = std::env::var_os("OPENAV_DATA_DIR")
+        && !explicit.is_empty()
+    {
+        return Some(PathBuf::from(explicit));
     }
 
     #[cfg(windows)]
     {
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            if !local.is_empty() {
-                return Some(PathBuf::from(local).join("OpenAV"));
-            }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA")
+            && !local.is_empty()
+        {
+            return Some(PathBuf::from(local).join("OpenAV"));
         }
     }
 
@@ -71,10 +71,10 @@ pub fn default_data_dir() -> Option<PathBuf> {
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
-            if !xdg.is_empty() {
-                return Some(PathBuf::from(xdg).join("openav"));
-            }
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME")
+            && !xdg.is_empty()
+        {
+            return Some(PathBuf::from(xdg).join("openav"));
         }
         if let Some(home) = std::env::var_os("HOME") {
             return Some(

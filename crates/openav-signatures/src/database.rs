@@ -370,10 +370,10 @@ impl SignatureDatabase {
         // Fail closed: never write something we could not read back.
         Self::parse(&text)?;
 
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)?;
-            }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
         }
         let temp = path.with_extension("sigdb.tmp");
         fs::write(&temp, text)?;
@@ -617,6 +617,27 @@ sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa high mal
             SignatureDatabase::from_entries(Some("bad\nname".to_string()), None, HashMap::new());
         assert!(database.save(&path).is_err());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn parser_survives_random_text() {
+        // Deterministic xorshift feed: the parser must reject or accept
+        // arbitrary lines without panicking.
+        let mut state = 0x1234_5678_9abc_def0u64;
+        for _ in 0..256 {
+            let mut text = String::from("openav-sigdb 2\n");
+            for _ in 0..24 {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                text.push_str(&format!(
+                    "{:016x} {:08x} severity=high\n",
+                    state,
+                    state.rotate_left(17)
+                ));
+            }
+            let _ = SignatureDatabase::parse(&text);
+        }
     }
 
     fn temp_path(label: &str) -> std::path::PathBuf {

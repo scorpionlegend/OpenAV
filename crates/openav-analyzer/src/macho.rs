@@ -192,13 +192,13 @@ pub(crate) fn indicators(info: &MachOInfo) -> Vec<Indicator> {
             ));
         }
     }
-    if let (Some(n_commands), Some(size_of_commands)) = (info.n_commands, info.size_of_commands) {
-        if u64::from(size_of_commands) < u64::from(n_commands) * u64::from(LOAD_COMMAND_MIN_SIZE) {
-            indicators.push(Indicator::new(
-                IndicatorKind::MachOMalformed,
-                "load command table is too small for the declared commands",
-            ));
-        }
+    if let (Some(n_commands), Some(size_of_commands)) = (info.n_commands, info.size_of_commands)
+        && u64::from(size_of_commands) < u64::from(n_commands) * u64::from(LOAD_COMMAND_MIN_SIZE)
+    {
+        indicators.push(Indicator::new(
+            IndicatorKind::MachOMalformed,
+            "load command table is too small for the declared commands",
+        ));
     }
     indicators
 }

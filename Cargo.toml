@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.95"
 license = "MIT"
 authors = ["OpenAV contributors"]
 
@@ -18,12 +18,14 @@ openav-heuristics = { path = "crates/openav-heuristics" }
 openav-threats = { path = "crates/openav-threats" }
 openav-watch = { path = "crates/openav-watch" }
 openav-updates = { path = "crates/openav-updates" }
+openav-behavior = { path = "crates/openav-behavior" }
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 notify = "8"
 ed25519-dalek = "2"
+sysinfo = "0.40"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

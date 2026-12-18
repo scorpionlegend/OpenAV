@@ -224,4 +224,28 @@ Invoke-Expression $payload"#;
         assert_eq!(analysis.entropy, 0.0);
         assert_eq!(analysis.header_len, 0);
     }
+
+    #[test]
+    fn parsers_survive_random_input() {
+        // Deterministic xorshift feed: every parser must return instead of
+        // panicking on arbitrary bytes.
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        for length in [
+            0usize, 1, 2, 3, 4, 7, 8, 15, 16, 31, 32, 63, 64, 65, 100, 257, 512, 1024,
+        ] {
+            for _ in 0..32 {
+                let mut data = vec![0u8; length];
+                for byte in &mut data {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    *byte = (state >> 24) as u8;
+                }
+                let _ = analyze(&data, length as u64);
+                let _ = crate::pe::parse(&data);
+                let _ = crate::elf::parse(&data);
+                let _ = crate::macho::parse(&data);
+            }
+        }
+    }
 }

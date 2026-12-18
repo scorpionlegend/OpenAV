@@ -300,12 +300,12 @@ impl<'a> Scanner<'a> {
         reporter: &mut dyn ProgressReporter,
     ) {
         let size = metadata.len();
-        if let Some(limit) = self.config.max_file_size {
-            if size > limit {
-                report.files_skipped += 1;
-                reporter.on_file_skipped(path, "larger than configured maximum file size");
-                return;
-            }
+        if let Some(limit) = self.config.max_file_size
+            && size > limit
+        {
+            report.files_skipped += 1;
+            reporter.on_file_skipped(path, "larger than configured maximum file size");
+            return;
         }
 
         match hash_file(path, self.config.header_size_limit) {

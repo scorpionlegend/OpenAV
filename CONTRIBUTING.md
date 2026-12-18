@@ -7,7 +7,7 @@ tests.
 
 ## Prerequisites
 
-- Rust 1.85 or newer (edition 2024). The project is tested on stable and
+- Rust 1.95 or newer (edition 2024). The project is tested on stable and
   nightly toolchains.
 - Cargo (ships with Rust).
 - Optional: a Windows, Linux, or macOS machine for platform-specific tests.
