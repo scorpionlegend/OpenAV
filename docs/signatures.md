@@ -63,6 +63,26 @@ openav scan directory ./samples --recursive --signatures ./my.sigdb
 Without `--signatures`, the database compiled into the binary is used
 (`rules/signatures/openav.sigdb`).
 
+## Licensing
+
+The OpenAV signature database is MIT-licensed, the same terms as the engine
+(see `rules/signatures/LICENSE`). Anyone may use, modify, and redistribute it
+with their own software.
+
+That has consequences for what can be ingested:
+
+- Entries derived from GPL-licensed databases (such as ClamAV's) cannot be
+  merged into an MIT database unless the whole database adopts GPL terms.
+- Feeds with research-only, non-commercial, or no-redistribution terms (many
+  malware feeds and commercial intelligence services) are not compatible.
+- Vendor definitions are proprietary and cannot be included.
+- Contributions must be submitted under MIT-compatible terms. Record where
+  each entry came from so its provenance can be audited.
+
+Hash values themselves are facts, but database compilations can carry
+separate rights depending on jurisdiction, so the licence declaration and
+provenance records matter.
+
 ## Future work
 
 - YARA-compatible rule support.

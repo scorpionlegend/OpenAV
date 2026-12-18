@@ -29,6 +29,11 @@ pub enum OpenAvError {
         /// Human-readable description of the failure.
         reason: String,
     },
+    /// A definition update operation failed.
+    Update {
+        /// Human-readable description of the failure.
+        reason: String,
+    },
 }
 
 impl OpenAvError {
@@ -69,6 +74,14 @@ impl OpenAvError {
             reason: reason.into(),
         }
     }
+
+    /// Creates a definition update error.
+    #[must_use]
+    pub fn update(reason: impl Into<String>) -> Self {
+        Self::Update {
+            reason: reason.into(),
+        }
+    }
 }
 
 impl fmt::Display for OpenAvError {
@@ -81,6 +94,7 @@ impl fmt::Display for OpenAvError {
             Self::Scan { reason } => write!(f, "scan error: {reason}"),
             Self::InvalidConfig { reason } => write!(f, "invalid configuration: {reason}"),
             Self::ThreatManagement { reason } => write!(f, "threat management error: {reason}"),
+            Self::Update { reason } => write!(f, "update error: {reason}"),
         }
     }
 }
@@ -92,7 +106,8 @@ impl Error for OpenAvError {
             Self::InvalidSignatureDatabase { .. }
             | Self::Scan { .. }
             | Self::InvalidConfig { .. }
-            | Self::ThreatManagement { .. } => None,
+            | Self::ThreatManagement { .. }
+            | Self::Update { .. } => None,
         }
     }
 }

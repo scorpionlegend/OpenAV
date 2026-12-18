@@ -18,7 +18,9 @@ Test coverage by area:
 | analyzer | format identification, bounded PE/ELF/Mach-O parsing, truncated and malformed headers, script indicators, entropy |
 | heuristics | rule matching, threshold behavior, score capping, confidence bounds, threat naming, scanner detector integration |
 | threats | quarantine round-trip, integrity failure, restore overwrite refusal, removal, false-positive updates, path-traversal IDs, Unix vault permissions |
-| CLI | version/help, status, clean scan, signature match with exit code 1, JSON shape, recursion, exclusions, file analysis, quarantine and history workflows, heuristic quarantine opt-in, error exit codes |
+| watch | debounce windows, live filesystem event delivery, invalid paths |
+| updates | manifest signing and verification, tamper rejection, wrong key, atomic install, rollback, inconsistent state detection, directory source |
+| CLI | version/help, status, clean scan, signature match with exit code 1, JSON shape, recursion, exclusions, file analysis, quarantine and history workflows, signed update apply/rollback, heuristic quarantine opt-in, error exit codes |
 
 Tests create fixtures in a unique temporary directory and remove them on
 drop. No live malware is used or required.
@@ -62,6 +64,8 @@ Never add live malware samples to the repository.
 
 - Symlink tests run on Unix only; creating symlinks on Windows requires
   Developer Mode or elevated privileges.
+- Watcher tests wait on real filesystem events with a timeout, so they run on
+  Windows, Linux, and macOS but are inherently timing-sensitive.
 - Path handling is tested with both `/` and `\` separators.
 - The engine uses `std` filesystem APIs, so behavior should be identical on
   Windows, Linux, and macOS apart from path syntax.

@@ -7,13 +7,12 @@ extended with new detection technologies without touching traversal code.
 ## Crate graph
 
 ```text
-openav-core          (no engine dependencies)
-   ▲     ▲     ▲              ▲
-   │     │     │              └──────────── openav-threats
-   │     │     └────────────── openav-signatures
-   │     └──────── openav-scanner
-   │
-   └── openav-analyzer ──▶ openav-heuristics
+openav-core
+├── openav-scanner
+├── openav-signatures ◀── openav-updates
+├── openav-analyzer ──▶ openav-heuristics
+├── openav-threats
+└── openav-watch
 
 openav-cli ──▶ every engine crate above
 ```
@@ -93,6 +92,27 @@ non-executable extension and private permissions; restoration verifies the
 recorded SHA-256 and size, writes through a temporary file, and refuses to
 overwrite an existing destination. IDs are validated as fixed-length hex
 before being joined to vault paths, which prevents traversal.
+
+## Real-time monitoring
+
+`openav-watch` wraps the platform-native filesystem watcher behind a safe,
+cross-platform API. Duplicate events are debounced per path and normalized
+into created/modified/removed notifications. The `watch` CLI command rescans
+only changed files through the normal `Scanner`, so real-time scanning reuses
+the same bounded hashing and detectors. This is filesystem event monitoring,
+not on-access blocking; process monitoring and behavioral detection remain
+unimplemented.
+
+## Definition updates
+
+`openav-updates` verifies Ed25519-signed manifests covering the database
+version, file name, size, and SHA-256 digest. The caller supplies the trusted
+public key. Database bytes must match the signed size and digest and pass the
+signature-database validator before an atomic install; the previous
+generation is retained for rollback. `UpdateSource` abstracts transport, with
+a directory source implemented for offline updates and mirrors. An HTTPS
+source and hosted update channel are transport integrations on the same
+verified pipeline.
 
 ## Design constraints
 

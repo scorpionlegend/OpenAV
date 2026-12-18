@@ -33,6 +33,11 @@ model, and known limitations.
   extension and private permissions, metadata records size and SHA-256,
   restoration refuses to overwrite, and IDs are restricted to hexadecimal so
   they cannot escape the vault directory.
+- **Authenticated updates.** Manifests are Ed25519-signed over version, file
+  name, size, and SHA-256; the trusted public key is supplied by the caller.
+  Database bytes are size- and digest-checked, validated as a signature
+  database, installed atomically, and the previous generation is kept for
+  rollback.
 
 ## Threat model
 
@@ -63,8 +68,13 @@ Adversaries and hazards:
 - Quarantine contents are not encrypted at rest; protection relies on
   per-user filesystem permissions (0700/0600 on Unix, user-profile ACLs on
   Windows). Concurrent processes are not coordinated with a lock file.
-- Signature updates are not implemented; the built-in database is compiled
-  into the binary and can be overridden with `--signatures`.
+- Definition updates can be verified and installed from a local directory;
+  an HTTPS source, hosted update channel, and key rotation are not
+  implemented. Scans still use the built-in database unless `--signatures`
+  points elsewhere.
+- Real-time monitoring is filesystem-event based and does not block opens or
+  executions. Process monitoring and behavioral detection are not
+  implemented.
 - Reparse points / junctions on Windows are treated as symlinks by
   `file_type().is_symlink()` in most cases, but exotic filesystem objects may
   appear as other file types and are skipped as non-regular files.

@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use ed25519_dalek::SigningKey;
+use openav_updates::UpdateManifest;
 use sha2::{Digest, Sha256};
 
 struct TempDir {
@@ -539,4 +541,148 @@ fn quarantine_remove_deletes_entry() {
         "--json",
     ]));
     assert!(listed["quarantine"].as_array().unwrap().is_empty());
+}
+
+fn update_database(label: &str, entries: usize) -> String {
+    let mut text = format!("openav-sigdb 1\nname Update Database {label}\n");
+    for index in 0..entries {
+        text.push_str(&format!(
+            "sha256 {} high malware Update.Sig{index}\n",
+            format!("{index:02x}").repeat(32)
+        ));
+    }
+    text
+}
+
+fn publish_update(
+    dir: &TempDir,
+    version: &str,
+    database: &str,
+    signing_key: &SigningKey,
+) -> PathBuf {
+    use ed25519_dalek::Signer;
+
+    let source = dir.path().join(format!("source-{version}"));
+    fs::create_dir_all(&source).unwrap();
+
+    let mut manifest = UpdateManifest {
+        schema: 1,
+        database_version: version.to_string(),
+        file: "openav.sigdb".to_string(),
+        size: database.len() as u64,
+        sha256: openav_core::hex::encode(Sha256::digest(database.as_bytes()).as_ref()),
+        signature: String::new(),
+    };
+    let signature = signing_key.sign(&manifest.signing_payload());
+    manifest.signature = openav_core::hex::encode(&signature.to_bytes());
+
+    fs::write(
+        source.join("manifest.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    fs::write(source.join("openav.sigdb"), database).unwrap();
+    source
+}
+
+fn write_public_key(dir: &TempDir, signing_key: &SigningKey) -> PathBuf {
+    dir.write(
+        "trusted.pub",
+        format!(
+            "# test key\n{}\n",
+            openav_core::hex::encode(signing_key.verifying_key().as_bytes())
+        )
+        .as_bytes(),
+    )
+}
+
+#[test]
+fn update_apply_status_and_rollback() {
+    let dir = TempDir::new("update-flow");
+    let signing_key = SigningKey::from_bytes(&[7u8; 32]);
+    let public_key = write_public_key(&dir, &signing_key);
+    let data_dir = dir.path().join("data");
+    let data_arg = data_dir.to_str().unwrap();
+
+    let database_v1 = update_database("v1", 1);
+    let database_v2 = update_database("v2", 2);
+    let source_v1 = publish_update(&dir, "2026.01.01", &database_v1, &signing_key);
+    let source_v2 = publish_update(&dir, "2026.02.01", &database_v2, &signing_key);
+    let public_arg = public_key.to_str().unwrap();
+
+    let applied = run([
+        "update",
+        "apply",
+        "--source",
+        source_v1.to_str().unwrap(),
+        "--public-key",
+        public_arg,
+        "--data-dir",
+        data_arg,
+        "--json",
+    ]);
+    assert!(applied.status.success(), "stderr: {}", stderr(&applied));
+    assert_eq!(json(&applied)["version"], "2026.01.01");
+
+    let status = json(&run(["update", "status", "--data-dir", data_arg, "--json"]));
+    assert_eq!(status["installed"], true);
+    assert_eq!(status["state"]["version"], "2026.01.01");
+
+    let applied = run([
+        "update",
+        "apply",
+        "--source",
+        source_v2.to_str().unwrap(),
+        "--public-key",
+        public_arg,
+        "--data-dir",
+        data_arg,
+    ]);
+    assert!(applied.status.success(), "stderr: {}", stderr(&applied));
+
+    let status = json(&run(["update", "status", "--data-dir", data_arg, "--json"]));
+    assert_eq!(status["state"]["version"], "2026.02.01");
+
+    let rolled_back = run(["update", "rollback", "--data-dir", data_arg]);
+    assert!(
+        rolled_back.status.success(),
+        "stderr: {}",
+        stderr(&rolled_back)
+    );
+
+    let status = json(&run(["update", "status", "--data-dir", data_arg, "--json"]));
+    assert_eq!(status["state"]["version"], "2026.01.01");
+}
+
+#[test]
+fn update_rejects_tampered_manifest() {
+    let dir = TempDir::new("update-tamper");
+    let signing_key = SigningKey::from_bytes(&[7u8; 32]);
+    let public_key = write_public_key(&dir, &signing_key);
+    let data_dir = dir.path().join("data");
+    let database = update_database("v1", 1);
+    let source = publish_update(&dir, "2026.01.01", &database, &signing_key);
+
+    let manifest_path = source.join("manifest.json");
+    let mut manifest: UpdateManifest =
+        serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    manifest.database_version = "2026.09.09".to_string();
+    fs::write(
+        &manifest_path,
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    let output = run([
+        "update",
+        "apply",
+        "--source",
+        source.to_str().unwrap(),
+        "--public-key",
+        public_key.to_str().unwrap(),
+        "--data-dir",
+        data_dir.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("signature"));
 }

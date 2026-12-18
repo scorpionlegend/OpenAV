@@ -18,11 +18,14 @@ openav-signatures = { workspace = true }
 openav-analyzer = { workspace = true }
 openav-heuristics = { workspace = true }
 openav-threats = { workspace = true }
+openav-watch = { workspace = true }
+openav-updates = { workspace = true }
 clap = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
 sha2 = { workspace = true }
+ed25519-dalek = { workspace = true }
 
 [lints]
 workspace = true

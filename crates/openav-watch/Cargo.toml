@@ -1,0 +1,15 @@
+[package]
+name = "openav-watch"
+description = "Real-time filesystem monitoring for the OpenAV engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+openav-core = { workspace = true }
+notify = { workspace = true }
+
+[lints]
+workspace = true

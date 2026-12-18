@@ -604,6 +604,7 @@ section:first-of-type { border-top: 0; }
 .status-table tr:last-child td { border-bottom: 0; }
 .check { color: var(--ok); }
 .cross { color: var(--faint); }
+.partial { color: var(--warn); }
 .phase { color: var(--accent); white-space: nowrap; }
 
 .callout {
@@ -768,6 +769,8 @@ section:first-of-type { border-top: 0; }
   ├── Scan a directory  openav scan directory <path> --recursive
   ├── Analyze a file    openav analyze file <path>
   ├── Quarantine        openav quarantine list|restore
+  ├── Watch             openav watch <path>
+  ├── Updates           openav update check|apply
   ├── Signatures        openav signatures info
   ├── Status            openav status
   └── Docs              docs/architecture.md, docs/security.md
@@ -779,6 +782,8 @@ section:first-of-type { border-top: 0; }
   ├── Analysis          openav-analyzer  PE / ELF / Mach-O / scripts
   ├── Heuristics        openav-heuristics weighted rules
   ├── Threats           openav-threats   quarantine + history
+  ├── Watcher           openav-watch     real-time filesystem events
+  ├── Updates           openav-updates   signed definitions
   └── CLI               openav-cli       the `openav` binary
 
   Source  https://github.com/scorpionlegend/OpenAV
@@ -827,7 +832,7 @@ section:first-of-type { border-top: 0; }
 
       <div class="announcement">
         <span class="badge new">New</span>
-        <span>Phases 1-6 shipped: scanner, signatures, analysis, heuristics, quarantine, CLI.</span>
+        <span>Phase 7 in progress: real-time watching and signed updates are live.</span>
         <a href="#status">See status <span aria-hidden="true">→</span></a>
       </div>
 
@@ -962,6 +967,8 @@ section:first-of-type { border-top: 0; }
               <tr><td><code>... <span class="flag">--quarantine</span></code></td><td>Move detections into the quarantine vault.</td></tr>
               <tr><td><code>openav quarantine list | info | restore | remove</code></td><td>Manage quarantined files (restore verifies integrity).</td></tr>
               <tr><td><code>openav history list | false-positive</code></td><td>Review or annotate threat history.</td></tr>
+              <tr><td><code>openav watch &lt;path&gt; [--recursive]</code></td><td>Scan files as they change on disk.</td></tr>
+              <tr><td><code>openav update check | apply | status | rollback</code></td><td>Verify and install signed signature updates.</td></tr>
               <tr><td><code>openav signatures info</code></td><td>Inspect the loaded signature database.</td></tr>
               <tr><td><code>openav analyze file &lt;path&gt;</code></td><td>Inspect format, headers, and indicators without executing.</td></tr>
               <tr><td><code>openav status</code></td><td>Engine, platform, and capability status.</td></tr>
@@ -1028,6 +1035,8 @@ section:first-of-type { border-top: 0; }
 │   ├── <span class="node">openav-analyzer</span>   <span class="dim">PE · ELF · Mach-O · scripts</span>
 │   ├── <span class="node">openav-heuristics</span> <span class="dim">weighted rules</span>
 │   ├── <span class="node">openav-threats</span>    <span class="dim">quarantine · history</span>
+│   ├── <span class="node">openav-watch</span>      <span class="dim">real-time filesystem events</span>
+│   ├── <span class="node">openav-updates</span>    <span class="dim">signed definitions</span>
 │   └── <span class="node">openav-cli</span>        <span class="dim">the openav binary</span>
 ├── <span class="node">rules/signatures/</span>  <span class="dim">built-in database</span>
 ├── <span class="node">docs/</span>              <span class="dim">architecture · security · formats</span>
@@ -1110,16 +1119,16 @@ section:first-of-type { border-top: 0; }
           <tr><td class="phase">04</td><td>PE / ELF / Mach-O analysis, script inspection</td><td><span class="check">[x]</span> implemented</td></tr>
           <tr><td class="phase">05</td><td>Heuristic rules, confidence scoring, explanations</td><td><span class="check">[x]</span> implemented</td></tr>
           <tr><td class="phase">06</td><td>Threat history, quarantine, restoration</td><td><span class="check">[x]</span> implemented</td></tr>
-          <tr><td class="phase">07</td><td>Real-time &amp; behavioral detection, secure updates</td><td><span class="cross">[ ]</span> planned</td></tr>
+          <tr><td class="phase">07</td><td>Real-time &amp; behavioral detection, secure updates</td><td><span class="partial">[~]</span> partial: watch + signed updates</td></tr>
         </tbody>
       </table>
 
       <div class="callout">
         <strong>Development preview.</strong> OpenAV is not production-ready antivirus.
-        It performs SHA-256 signature scanning, advisory heuristic scoring, and
-        explicit quarantine actions; behavioral detection and real-time
-        protection are not implemented yet. It does not claim protection it
-        cannot deliver.
+        It performs SHA-256 signature scanning, advisory heuristic scoring,
+        explicit quarantine actions, filesystem watching, and signed updates;
+        process monitoring, behavioral detection, and on-access protection are
+        not implemented yet. It does not claim protection it cannot deliver.
       </div>
 
       <div class="terminal" style="margin-top: 1.5rem;">
@@ -1138,7 +1147,10 @@ section:first-of-type { border-top: 0; }
 <span class="out">Heuristics: enabled (explainable, advisory)</span>
 <span class="out">Threat management: quarantine + history available</span>
 <span class="out">Data directory: /home/user/.local/share/openav</span>
-<span class="out">Real-time protection: not available</span>
+<span class="out">Real-time monitoring: available (openav watch &lt;path&gt;)</span>
+<span class="out">Behavioral / process detection: not implemented</span>
+<span class="out">Definition updates: signed manifests (openav update)</span>
+<span class="out">On-access protection: not available</span>
 <span class="gap"></span>
 <span class="dim">This is an early development build. It is not a substitute for a production antivirus.</span></pre>
       </div>
@@ -1160,6 +1172,8 @@ section:first-of-type { border-top: 0; }
 │   ├── openav-analyzer    <span class="dim">file format analysis</span>
 │   ├── openav-heuristics  <span class="dim">explainable scoring</span>
 │   ├── openav-threats     <span class="dim">quarantine + history</span>
+│   ├── openav-watch       <span class="dim">real-time monitoring</span>
+│   ├── openav-updates     <span class="dim">signed definitions</span>
 │   └── openav-cli         <span class="dim">the openav command</span>
 ├── <span class="hl">rules/signatures</span>     <span class="dim">built-in database</span>
 ├── <span class="hl">docs</span>                 <span class="dim">architecture · security · formats</span>

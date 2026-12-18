@@ -16,10 +16,14 @@ openav-signatures = { path = "crates/openav-signatures" }
 openav-analyzer = { path = "crates/openav-analyzer" }
 openav-heuristics = { path = "crates/openav-heuristics" }
 openav-threats = { path = "crates/openav-threats" }
+openav-watch = { path = "crates/openav-watch" }
+openav-updates = { path = "crates/openav-updates" }
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+notify = "8"
+ed25519-dalek = "2"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

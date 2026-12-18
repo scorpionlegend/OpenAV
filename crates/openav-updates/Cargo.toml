@@ -1,0 +1,19 @@
+[package]
+name = "openav-updates"
+description = "Authenticated signature database updates for the OpenAV engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+openav-core = { workspace = true }
+openav-signatures = { workspace = true }
+ed25519-dalek = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+
+[lints]
+workspace = true

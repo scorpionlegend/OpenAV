@@ -4,11 +4,13 @@ OpenAV is a modular, cross-platform antivirus engine written in Rust. It is
 designed as a reusable engine that applications can embed, with a CLI
 (`openav`) for testing and day-to-day use.
 
-**Status: development preview (Phases 1-6).** OpenAV performs SHA-256
-signature scanning plus explainable heuristic scoring, with safe on-demand
-file analysis and a verified quarantine. Heuristic findings are advisory and
-never trigger automatic deletion. It is **not** a substitute for a production
-antivirus and does not yet provide behavioral or real-time protection.
+**Status: development preview.** Phases 1-6 are complete. Phase 7 is partially
+implemented: real-time filesystem monitoring and signed definition updates are
+available, while process monitoring, behavioral detection, and on-access
+protection are not. OpenAV performs SHA-256 signature scanning plus
+explainable heuristic scoring, with safe on-demand file analysis and a
+verified quarantine. Heuristic findings are advisory and never trigger
+automatic deletion. It is **not** a substitute for a production antivirus.
 
 ## Features
 
@@ -20,11 +22,13 @@ antivirus and does not yet provide behavioral or real-time protection.
 | Exclusion patterns, symlink cycle protection, per-file error recovery | Implemented |
 | Versioned, strictly validated signature databases | Implemented |
 | Signature-based detection with explainable findings | Implemented |
-| CLI: `scan`, `analyze`, `signatures`, `status`, JSON output, exit codes | Implemented |
+| CLI: `scan`, `analyze`, `quarantine`, `history`, `watch`, `update`, `signatures`, `status` | Implemented |
 | PE / ELF / Mach-O structural analysis | Implemented (`openav analyze file`) |
 | Heuristic scoring and confidence | Implemented (advisory, explainable) |
 | Quarantine, threat history, restoration | Implemented (verified, explicit actions) |
-| Real-time / behavioral detection, secure updates | Planned (Phase 7) |
+| Real-time filesystem monitoring | Implemented (`openav watch`) |
+| Signed definition updates with rollback | Implemented (`openav update`, directory source) |
+| Process monitoring / behavioral detection / on-access protection | Planned |
 
 ## Quick start
 
@@ -56,6 +60,14 @@ openav scan file some-file.exe --quarantine
 openav quarantine list
 openav quarantine restore <id> --output ./restored-file
 openav history list
+
+# Watch a directory and scan files as they change
+openav watch ./downloads --recursive
+
+# Verify and install a signed signature database update
+openav update check --source ./update --public-key ./trusted.pub
+openav update apply --source ./update --public-key ./trusted.pub
+openav update status
 
 # Database and engine status
 openav signatures info
@@ -98,6 +110,8 @@ OpenAV/
 │   ├── openav-analyzer/  # PE/ELF/Mach-O and script analysis
 │   ├── openav-heuristics/# weighted heuristic scoring
 │   ├── openav-threats/   # quarantine vault + threat history
+│   ├── openav-watch/     # real-time filesystem monitoring
+│   ├── openav-updates/   # signed definition updates
 │   └── openav-cli/       # the `openav` binary
 ├── rules/signatures/     # built-in signature database
 ├── tests/                # cross-crate assets (workspace-level)
@@ -135,7 +149,11 @@ for detection in &report.detections {
 - Heuristics are advisory and can produce false positives or negatives.
 - Quarantine relies on per-user filesystem permissions rather than
   encryption at rest; it is not a substitute for full-disk encryption.
-- Behavioral detection and definition updates are not implemented yet.
+- Process monitoring and behavioral detection are not implemented yet.
+- Real-time monitoring reacts to filesystem events; it is not on-access
+  blocking protection and there is no kernel driver.
+- Definition updates are verified and installed locally, but an HTTPS
+  transport, hosted update channel, and key rotation are not wired up yet.
 - No real-time protection is provided.
 
 See [docs/security.md](docs/security.md) for the full threat model.
@@ -150,4 +168,5 @@ See [docs/security.md](docs/security.md) for the full threat model.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). The built-in signature database is licensed
+under the same terms; see `rules/signatures/LICENSE`.

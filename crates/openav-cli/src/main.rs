@@ -18,6 +18,10 @@ use openav_scanner::{ProgressReporter, Scanner};
 use openav_signatures::database::BUILTIN_DB_LABEL;
 use openav_signatures::{SignatureDatabase, SignatureDetector};
 use openav_threats::{QuarantineEntry, ThreatManager, ThreatRecord, default_data_dir};
+use openav_updates::{
+    DirectorySource, apply_update, check_update, installed_state, parse_public_key, rollback,
+};
+use openav_watch::{WatchConfig, WatchEventKind, watch};
 use serde_json::json;
 
 #[derive(Debug, Parser)]
@@ -62,6 +66,13 @@ enum Command {
     History {
         #[command(subcommand)]
         command: HistoryCommand,
+    },
+    /// Watch a directory and scan files as they change
+    Watch(WatchArgs),
+    /// Check, install, or roll back signature database updates
+    Update {
+        #[command(subcommand)]
+        command: UpdateCommand,
     },
     /// Inspect malware signature databases
     Signatures {
@@ -159,6 +170,67 @@ struct CommonScanOptions {
     quarantine_suspicious: bool,
 }
 
+#[derive(Debug, Args)]
+struct WatchArgs {
+    /// Directory to watch
+    path: PathBuf,
+    /// Recurse into subdirectories
+    #[arg(long, short)]
+    recursive: bool,
+    /// Use this signature database instead of the built-in one
+    #[arg(long, value_name = "PATH")]
+    signatures: Option<PathBuf>,
+    /// Disable heuristic scoring
+    #[arg(long)]
+    no_heuristics: bool,
+    /// Exclude paths matching this glob (repeatable)
+    #[arg(long, value_name = "GLOB")]
+    exclude: Vec<String>,
+    /// Print clean files as well as detections
+    #[arg(long, short)]
+    verbose: bool,
+}
+
+#[derive(Debug, Subcommand)]
+enum UpdateCommand {
+    /// Verify a signed manifest and compare it with the installed version
+    Check {
+        /// Directory containing manifest.json and the database it names
+        #[arg(long, value_name = "PATH")]
+        source: PathBuf,
+        /// Trusted Ed25519 public key (64 hex characters)
+        #[arg(long, value_name = "PATH")]
+        public_key: PathBuf,
+        /// Emit machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify and install a signed update
+    Apply {
+        /// Directory containing manifest.json and the database it names
+        #[arg(long, value_name = "PATH")]
+        source: PathBuf,
+        /// Trusted Ed25519 public key (64 hex characters)
+        #[arg(long, value_name = "PATH")]
+        public_key: PathBuf,
+        /// Emit machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show the installed update state
+    Status {
+        /// Emit machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Restore the previously installed database
+    Rollback {
+        /// Emit machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 #[derive(Debug, Subcommand)]
 enum QuarantineCommand {
     /// List quarantined files
@@ -247,6 +319,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         },
         Command::Quarantine { command } => quarantine_command(command, data_dir.as_deref()),
         Command::History { command } => history_command(command, data_dir.as_deref()),
+        Command::Watch(args) => watch_command(args),
+        Command::Update { command } => update_command(command, data_dir.as_deref()),
         Command::Signatures { command } => signatures_command(command),
         Command::Status { json } => status(json),
     }
@@ -616,6 +690,190 @@ fn history_command(command: HistoryCommand, data_dir: Option<&Path>) -> Result<E
     Ok(ExitCode::SUCCESS)
 }
 
+fn watch_command(args: WatchArgs) -> Result<ExitCode> {
+    let database = load_signatures(args.signatures.as_deref())?;
+    let signature_detector = SignatureDetector::new(database);
+    let heuristic_detector = if args.no_heuristics {
+        None
+    } else {
+        Some(HeuristicDetector::with_default_rules())
+    };
+    let exclusions = openav_scanner::exclusion::ExclusionSet::new(&args.exclude)?;
+    let config = ScanConfig {
+        recursive: args.recursive,
+        exclusions: args.exclude.clone(),
+        ..ScanConfig::default()
+    };
+    let verbose = args.verbose;
+
+    println!("Watching {} (press Ctrl+C to stop)", args.path.display());
+
+    let _handle = watch(
+        &args.path,
+        &WatchConfig {
+            recursive: args.recursive,
+            ..WatchConfig::default()
+        },
+        move |event| {
+            if exclusions.is_excluded(&event.path) {
+                return;
+            }
+            if event.kind == WatchEventKind::Removed {
+                if verbose {
+                    println!("removed {}", event.path.display());
+                }
+                return;
+            }
+            if !event.path.is_file() {
+                return;
+            }
+
+            let mut scanner = match Scanner::new(config.clone()) {
+                Ok(scanner) => scanner,
+                Err(error) => {
+                    eprintln!("warning: could not initialize scan: {error}");
+                    return;
+                }
+            };
+            scanner.add_detector(&signature_detector);
+            if let Some(heuristics) = &heuristic_detector {
+                scanner.add_detector(heuristics);
+            }
+
+            let mut reporter = CliReporter::new(verbose);
+            match scanner.scan_file(&event.path, &mut reporter) {
+                Ok(report) if !report.is_clean() => print_human_report(&report),
+                Ok(_) => {
+                    if verbose {
+                        println!("clean {}", event.path.display());
+                    }
+                }
+                Err(error) => {
+                    eprintln!("warning: could not scan {}: {error}", event.path.display());
+                }
+            }
+        },
+    )?;
+
+    // The watcher runs on its own thread. Park until the process is
+    // interrupted (Ctrl+C), which releases the handle.
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(3600));
+    }
+}
+
+fn update_command(command: UpdateCommand, data_dir: Option<&Path>) -> Result<ExitCode> {
+    let data_dir = resolve_data_dir(data_dir)?;
+    let signatures_dir = data_dir.join("signatures");
+
+    match command {
+        UpdateCommand::Check {
+            source,
+            public_key,
+            json: json_output,
+        } => {
+            let key = parse_public_key(&std::fs::read_to_string(&public_key)?)?;
+            let check = check_update(&DirectorySource::new(source), &key, &signatures_dir)?;
+            if json_output {
+                print_json(&json!({
+                    "version": check.manifest.database_version,
+                    "size": check.manifest.size,
+                    "sha256": check.manifest.sha256,
+                    "installed_version": check.installed_version,
+                    "update_available": check.is_newer,
+                }))?;
+            } else {
+                println!("Available version: {}", check.manifest.database_version);
+                println!("Size: {} bytes", check.manifest.size);
+                println!(
+                    "Installed version: {}",
+                    check.installed_version.as_deref().unwrap_or("(none)")
+                );
+                println!(
+                    "Update available: {}",
+                    if check.is_newer { "yes" } else { "no" }
+                );
+            }
+        }
+        UpdateCommand::Apply {
+            source,
+            public_key,
+            json: json_output,
+        } => {
+            let key = parse_public_key(&std::fs::read_to_string(&public_key)?)?;
+            let state = apply_update(&DirectorySource::new(source), &key, &signatures_dir)?;
+            let database_path = signatures_dir.join(openav_updates::CURRENT_DATABASE);
+            if json_output {
+                print_json(&json!({
+                    "version": state.version,
+                    "installed_at": state.installed_at,
+                    "sha256": state.sha256,
+                    "size": state.size,
+                    "database_name": state.database_name,
+                    "database_path": database_path.display().to_string(),
+                }))?;
+            } else {
+                println!(
+                    "Installed signature database version {} at {}",
+                    state.version,
+                    database_path.display()
+                );
+            }
+        }
+        UpdateCommand::Status { json: json_output } => {
+            let state = installed_state(&signatures_dir)?;
+            if json_output {
+                print_json(&json!({
+                    "signatures_dir": signatures_dir.display().to_string(),
+                    "installed": state.is_some(),
+                    "state": state,
+                }))?;
+            } else if let Some(state) = state {
+                println!("Installed version: {}", state.version);
+                println!("Database: {}", state.database_name);
+                println!("Size: {} bytes", state.size);
+                println!("SHA-256: {}", state.sha256);
+                println!("Installed at: {}", state.installed_at);
+                println!(
+                    "Path: {}",
+                    signatures_dir
+                        .join(openav_updates::CURRENT_DATABASE)
+                        .display()
+                );
+            } else {
+                println!("No installed updates; scans use the built-in signature database.");
+            }
+        }
+        UpdateCommand::Rollback { json: json_output } => {
+            let state = rollback(&signatures_dir)?;
+            if json_output {
+                print_json(&json!({
+                    "version": state.version,
+                    "sha256": state.sha256,
+                }))?;
+            } else {
+                println!(
+                    "Rolled back to signature database version {}.",
+                    state.version
+                );
+            }
+        }
+    }
+
+    Ok(ExitCode::SUCCESS)
+}
+
+fn resolve_data_dir(explicit: Option<&Path>) -> Result<PathBuf> {
+    match explicit {
+        Some(path) => Ok(path.to_path_buf()),
+        None => default_data_dir().ok_or_else(|| {
+            OpenAvError::config(
+                "could not determine a data directory; pass --data-dir or set OPENAV_DATA_DIR",
+            )
+        }),
+    }
+}
+
 fn load_signatures(path: Option<&Path>) -> Result<SignatureDatabase> {
     match path {
         Some(path) => SignatureDatabase::load(path),
@@ -683,6 +941,10 @@ fn status(json_output: bool) -> Result<ExitCode> {
             "heuristics": true,
             "threat_management": true,
             "data_directory": data_directory,
+            "real_time_monitoring": true,
+            "behavioral_detection": false,
+            "process_monitoring": false,
+            "definition_updates": true,
             "real_time_protection": false,
         }))?;
     } else {
@@ -702,7 +964,10 @@ fn status(json_output: bool) -> Result<ExitCode> {
                 .as_deref()
                 .unwrap_or("not determined (set OPENAV_DATA_DIR)")
         );
-        println!("Real-time protection: not available");
+        println!("Real-time monitoring: available (openav watch <path>)");
+        println!("Behavioral / process detection: not implemented");
+        println!("Definition updates: signed manifests (openav update)");
+        println!("On-access protection: not available");
         println!();
         println!(
             "This is an early development build. It is not a substitute for a \
