@@ -1,0 +1,57 @@
+[package]
+name = "openav-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+openav-analyzer = { path = "../crates/openav-analyzer" }
+openav-patterns = { path = "../crates/openav-patterns" }
+openav-scanner = { path = "../crates/openav-scanner" }
+openav-signatures = { path = "../crates/openav-signatures" }
+openav-updates = { path = "../crates/openav-updates" }
+
+[[bin]]
+name = "fuzz_analyzer"
+path = "fuzz_targets/fuzz_analyzer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_sigdb"
+path = "fuzz_targets/fuzz_sigdb.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_patterns"
+path = "fuzz_targets/fuzz_patterns.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_update_manifest"
+path = "fuzz_targets/fuzz_update_manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_exclusion"
+path = "fuzz_targets/fuzz_exclusion.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1

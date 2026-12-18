@@ -16,3 +16,9 @@ Thumbs.db
 # Signing material must never be committed
 *.key
 channel-keys/
+
+# Fuzzing output (targets and harness are tracked)
+/fuzz/target/
+/fuzz/corpus/
+/fuzz/artifacts/
+/fuzz/coverage/

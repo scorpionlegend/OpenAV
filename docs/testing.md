@@ -26,6 +26,27 @@ Test coverage by area:
 Continuous integration (`.github/workflows/ci.yml`) runs formatting, clippy
 with warnings denied, and the full test suite on Windows, Linux, and macOS.
 
+## Fuzzing
+
+The `fuzz/` workspace contains libFuzzer targets for every parser that
+consumes untrusted input:
+
+- `fuzz_analyzer` - format identification and PE/ELF/Mach-O/script/document analysis
+- `fuzz_sigdb` - signature database parser
+- `fuzz_patterns` - pattern rule parser
+- `fuzz_update_manifest` - signed update manifest parser
+- `fuzz_exclusion` - exclusion glob compiler and matcher
+
+They require a nightly toolchain and clang. The `Fuzz` GitHub workflow
+(`.github/workflows/fuzz.yml`) runs each target for 60 seconds on demand and
+weekly, uploading crash artifacts on failure. Locally:
+
+```sh
+cargo install cargo-fuzz
+cd fuzz
+cargo fuzz run fuzz_analyzer -- -max_total_time=60
+```
+
 Tests create fixtures in a unique temporary directory and remove them on
 drop. No live malware is used or required.
 
