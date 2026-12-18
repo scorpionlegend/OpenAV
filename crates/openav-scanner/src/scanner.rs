@@ -309,7 +309,7 @@ impl<'a> Scanner<'a> {
             return;
         }
 
-        match hash_file(path, self.config.header_size_limit) {
+        match hash_file(path, self.config.header_size_limit, &*reporter) {
             Ok((bytes_read, sha256, header)) => {
                 report.files_scanned += 1;
                 report.bytes_scanned += bytes_read;
@@ -343,6 +343,9 @@ impl<'a> Scanner<'a> {
 
                 reporter.on_file_scanned(path, size);
             }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                report.cancelled = true;
+            }
             Err(error) => {
                 self.record_error(path, &error.to_string(), report, reporter);
             }
@@ -365,7 +368,14 @@ impl<'a> Scanner<'a> {
 
 /// Streams a file once, producing its SHA-256 digest and a bounded header
 /// prefix without loading the whole file into memory.
-fn hash_file(path: &Path, header_limit: usize) -> io::Result<(u64, [u8; 32], Vec<u8>)> {
+///
+/// Cancellation is checked between chunks, so even a single huge file stops
+/// promptly when the reporter requests it.
+fn hash_file(
+    path: &Path,
+    header_limit: usize,
+    reporter: &dyn ProgressReporter,
+) -> io::Result<(u64, [u8; 32], Vec<u8>)> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut header = Vec::with_capacity(header_limit.min(READ_BUFFER_SIZE));
@@ -373,6 +383,9 @@ fn hash_file(path: &Path, header_limit: usize) -> io::Result<(u64, [u8; 32], Vec
     let mut total = 0u64;
 
     loop {
+        if reporter.is_cancelled() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "scan cancelled"));
+        }
         let read = file.read(&mut buffer)?;
         if read == 0 {
             break;
@@ -661,6 +674,39 @@ mod tests {
         let report = scan_dir(&dir, ScanConfig::default());
         assert_eq!(report.files_scanned, 1);
         assert_eq!(report.files_skipped, 1);
+    }
+
+    struct CancelAfter {
+        checks: std::cell::Cell<usize>,
+    }
+
+    impl crate::ProgressReporter for CancelAfter {
+        fn is_cancelled(&self) -> bool {
+            let remaining = self.checks.get();
+            if remaining == 0 {
+                true
+            } else {
+                self.checks.set(remaining - 1);
+                false
+            }
+        }
+    }
+
+    #[test]
+    fn cancels_mid_file_without_counting_it() {
+        let dir = TempDir::new("cancel");
+        let path = dir.write("large.bin", &vec![0u8; 256 * 1024]);
+        let detector = MarkerDetector::default();
+        let mut scanner = Scanner::new(ScanConfig::default()).unwrap();
+        scanner.add_detector(&detector);
+
+        let mut reporter = CancelAfter {
+            checks: std::cell::Cell::new(3),
+        };
+        let report = scanner.scan_file(&path, &mut reporter).unwrap();
+        assert!(report.cancelled);
+        assert_eq!(report.files_scanned, 0);
+        assert!(report.errors.is_empty());
     }
 
     fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {

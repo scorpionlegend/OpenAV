@@ -13,7 +13,7 @@ Test coverage by area:
 | Area | Tests |
 | --- | --- |
 | core | hex codec, severity ordering, confidence clamping, report aggregation, config validation |
-| scanner | recursive/non-recursive traversal, exclusions, size limits, bounded headers, known SHA-256 vectors, clean files, symlink cycles (Unix), missing paths, archive member scanning, bomb limits, corrupt archives, traversal entry names |
+| scanner | recursive/non-recursive traversal, exclusions, size limits, bounded headers, known SHA-256 vectors, clean files, symlink cycles (Unix), missing paths, archive member scanning, bomb limits, corrupt archives, traversal entry names, mid-file cancellation |
 | signatures | database parsing, EICAR entry lookup, duplicates, malformed digests, unknown directives, version checks |
 | analyzer | format identification, bounded PE/ELF/Mach-O parsing, truncated and malformed headers, script indicators, entropy |
 | heuristics | rule matching, threshold behavior, score capping, confidence bounds, threat naming, scanner detector integration |

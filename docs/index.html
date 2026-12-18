@@ -1042,7 +1042,9 @@ section:first-of-type { border-top: 0; }
 
 <span class="dim"># gate a pipeline on the result</span>
 <span class="cmd">openav scan directory ./incoming --recursive --json \
-  &gt; report.json || exit $?</span></pre>
+  &gt; report.json || exit $?</span>
+
+<span class="dim"># Ctrl+C cancels gracefully; exit code 2</span></pre>
           </div>
 
           <div class="terminal" style="margin-top: 1rem;">

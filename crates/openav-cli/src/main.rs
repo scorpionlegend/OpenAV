@@ -9,6 +9,8 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use clap::{Args, Parser, Subcommand};
@@ -648,7 +650,7 @@ fn execute_scan(
         scanner.add_detector(&heuristic_detector);
     }
 
-    let mut reporter = CliReporter::new(options.verbose);
+    let mut reporter = CliReporter::with_cancellation(options.verbose, install_cancel_handler()?);
     let report = if directory {
         scanner.scan_directory(path, &mut reporter)?
     } else {
@@ -710,6 +712,20 @@ fn apply_threat_actions(
     }
 
     Ok(records)
+}
+
+fn install_cancel_handler() -> Result<Arc<AtomicBool>> {
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let handler_flag = Arc::clone(&cancelled);
+    ctrlc::set_handler(move || {
+        if handler_flag.swap(true, Ordering::SeqCst) {
+            eprintln!("interrupt already requested; waiting for the scan to stop");
+        } else {
+            eprintln!("interrupt received; stopping at the next chunk");
+        }
+    })
+    .map_err(|error| OpenAvError::scan(format!("could not install interrupt handler: {error}")))?;
+    Ok(cancelled)
 }
 
 fn open_threat_manager(data_dir: Option<&Path>) -> Result<ThreatManager> {
@@ -1537,15 +1553,27 @@ fn exit_code_for(report: &ScanReport) -> ExitCode {
 
 struct CliReporter {
     verbose: bool,
+    cancelled: Arc<AtomicBool>,
 }
 
 impl CliReporter {
     fn new(verbose: bool) -> Self {
-        Self { verbose }
+        Self {
+            verbose,
+            cancelled: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn with_cancellation(verbose: bool, cancelled: Arc<AtomicBool>) -> Self {
+        Self { verbose, cancelled }
     }
 }
 
 impl ProgressReporter for CliReporter {
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
     fn on_file_scanned(&mut self, path: &Path, size: u64) {
         if self.verbose {
             println!("  scanned {} ({size} bytes)", path.display());

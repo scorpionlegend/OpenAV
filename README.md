@@ -22,6 +22,7 @@ antivirus.
 | ZIP member scanning with decompression-bomb limits | Implemented |
 | Streaming SHA-256 hashing with bounded header reads | Implemented |
 | Exclusion patterns, symlink cycle protection, per-file error recovery | Implemented |
+| Graceful Ctrl+C scan cancellation | Implemented |
 | Versioned, strictly validated signature databases | Implemented |
 | Signature database curation: `add`, `merge`, `verify`, `stats` | Implemented |
 | Per-entry provenance (source + license) | Implemented (format v2) |

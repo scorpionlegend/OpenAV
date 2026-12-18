@@ -70,8 +70,9 @@ Adversaries and hazards:
 - Hash-based detection only finds byte-identical known files.
 - Hard links may cause the same contents to be scanned more than once; this is
   a performance issue, not a safety issue.
-- Scan cancellation is supported by the engine API but is not wired to a
-  console key binding in the CLI yet.
+- Ctrl+C cancels a running scan at the next chunk or file boundary; a partial
+  report is printed and the exit code is 2. It does not interrupt during an
+  archive member read.
 - Quarantine contents are not encrypted at rest; protection relies on
   per-user filesystem permissions (0700/0600 on Unix, user-profile ACLs on
   Windows). Concurrent processes are not coordinated with a lock file.
