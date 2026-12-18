@@ -15,7 +15,7 @@ Test coverage by area:
 | core | hex codec, severity ordering, confidence clamping, report aggregation, config validation |
 | scanner | recursive/non-recursive traversal, exclusions, size limits, bounded headers, known SHA-256 vectors, clean files, symlink cycles (Unix), missing paths, ZIP/TAR/GZIP/TAR.GZ member scanning, bomb limits, corrupt archives, traversal entry names, mid-file cancellation |
 | signatures | database parsing, EICAR entry lookup, duplicates, malformed digests, unknown directives, version checks |
-| analyzer | format identification, bounded PE/ELF/Mach-O parsing, truncated and malformed headers, script indicators, entropy |
+| analyzer | format identification, bounded PE/ELF/Mach-O parsing, truncated and malformed headers, script indicators, PDF/OLE document indicators, entropy |
 | heuristics | rule matching, threshold behavior, score capping, confidence bounds, threat naming, scanner detector integration |
 | threats | quarantine round-trip, integrity failure, restore overwrite refusal, removal, false-positive updates, path-traversal IDs, Unix vault permissions |
 | watch | debounce windows, live filesystem event delivery, invalid paths |

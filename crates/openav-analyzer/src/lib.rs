@@ -10,6 +10,7 @@
 //! read from the file.
 
 mod bytes;
+mod document;
 pub mod elf;
 pub mod entropy;
 mod error;
@@ -127,6 +128,8 @@ fn analyze_inner(header: &[u8], file_size: u64, path: Option<&Path>) -> FileAnal
                 script = Some(analysis.info);
             }
         }
+        FileFormat::Pdf => indicators.extend(document::analyze_pdf(header)),
+        FileFormat::OleCompound => indicators.extend(document::analyze_ole(header)),
         _ => {}
     }
 
@@ -215,6 +218,25 @@ Invoke-Expression $payload"#;
         assert_eq!(analysis.format, FileFormat::Text);
         assert!(analysis.script.is_none());
         assert!(analysis.indicators.is_empty());
+    }
+
+    #[test]
+    fn pdf_analysis_reports_document_indicators() {
+        let content =
+            b"%PDF-1.7\n1 0 obj << /OpenAction << /S /JavaScript /JS (app.alert(1)) >> >>";
+        let analysis = analyze(content, content.len() as u64);
+        assert_eq!(analysis.format, FileFormat::Pdf);
+        assert!(analysis.has_indicator(IndicatorKind::PdfJavaScript));
+        assert!(analysis.has_indicator(IndicatorKind::PdfAutoAction));
+    }
+
+    #[test]
+    fn ole_analysis_reports_macros() {
+        let mut content = vec![0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+        content.extend("VBA".encode_utf16().flat_map(u16::to_le_bytes));
+        let analysis = analyze(&content, content.len() as u64);
+        assert_eq!(analysis.format, FileFormat::OleCompound);
+        assert!(analysis.has_indicator(IndicatorKind::OfficeMacros));
     }
 
     #[test]

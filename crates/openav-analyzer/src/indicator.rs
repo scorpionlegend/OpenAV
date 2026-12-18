@@ -26,6 +26,20 @@ pub enum IndicatorKind {
     MachOMalformed,
     /// A Mach-O segment is both writable and executable.
     MachOWritableExecutableSegment,
+    /// A PDF contains JavaScript.
+    PdfJavaScript,
+    /// A PDF has an automatic action.
+    PdfAutoAction,
+    /// A PDF has a launch action.
+    PdfLaunchAction,
+    /// A PDF embeds a file or rich media.
+    PdfEmbeddedFile,
+    /// An OLE document contains VBA macros.
+    OfficeMacros,
+    /// An OLE document contains an embedded object.
+    OfficeEmbeddedObject,
+    /// An OLE document is encrypted.
+    OfficeEncrypted,
     /// A script contains obfuscation or dynamic-evaluation primitives.
     ScriptObfuscation,
     /// A script references risky APIs or interpreters.
@@ -51,6 +65,13 @@ impl IndicatorKind {
             Self::ElfExecutableStack => "elf-executable-stack",
             Self::MachOMalformed => "macho-malformed",
             Self::MachOWritableExecutableSegment => "macho-writable-executable-segment",
+            Self::PdfJavaScript => "pdf-javascript",
+            Self::PdfAutoAction => "pdf-auto-action",
+            Self::PdfLaunchAction => "pdf-launch-action",
+            Self::PdfEmbeddedFile => "pdf-embedded-file",
+            Self::OfficeMacros => "office-macros",
+            Self::OfficeEmbeddedObject => "office-embedded-object",
+            Self::OfficeEncrypted => "office-encrypted",
             Self::ScriptObfuscation => "script-obfuscation",
             Self::ScriptSuspiciousApi => "script-suspicious-api",
             Self::ScriptDownloadExecute => "script-download-execute",

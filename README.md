@@ -29,6 +29,7 @@ antivirus.
 | Signature-based detection with explainable findings | Implemented |
 | CLI: `scan`, `analyze`, `quarantine`, `history`, `watch`, `update`, `signatures`, `status` | Implemented |
 | PE / ELF / Mach-O structural analysis | Implemented (`openav analyze file`) |
+| PDF and Office document indicators | Implemented (bounded, keyword-based) |
 | Heuristic scoring and confidence | Implemented (advisory, explainable) |
 | Quarantine, threat history, restoration | Implemented (verified, explicit actions) |
 | Real-time filesystem monitoring | Implemented (`openav watch`) |

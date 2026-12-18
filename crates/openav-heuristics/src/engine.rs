@@ -327,4 +327,19 @@ mod tests {
         assert!(engine.detection(&file).is_some());
         assert_eq!(engine.threshold(), 20);
     }
+
+    #[test]
+    fn pdf_javascript_with_auto_action_triggers() {
+        let engine = HeuristicEngine::default();
+        let file = analysis(
+            FileFormat::Pdf,
+            5.0,
+            &[IndicatorKind::PdfJavaScript, IndicatorKind::PdfAutoAction],
+            None,
+        );
+        let result = engine.evaluate(&file);
+        assert_eq!(result.score, 50);
+        assert!(result.triggered());
+        assert!(engine.detection(&file).is_some());
+    }
 }

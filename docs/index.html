@@ -825,7 +825,7 @@ section:first-of-type { border-top: 0; }
   ├── Engine            openav-core      shared types + Detector trait
   ├── Traversal         openav-scanner   hashing, exclusions, reports
   ├── Signatures        openav-signatures SHA-256 database + matching
-  ├── Analysis          openav-analyzer  PE / ELF / Mach-O / scripts
+  ├── Analysis          openav-analyzer  PE / ELF / Mach-O / scripts / documents
   ├── Heuristics        openav-heuristics weighted rules
   ├── Threats           openav-threats   quarantine + history
   ├── Watcher           openav-watch     real-time filesystem events
@@ -1088,7 +1088,7 @@ section:first-of-type { border-top: 0; }
 │   ├── <span class="node">openav-core</span>       <span class="dim">types · errors · Detector</span>
 │   ├── <span class="node">openav-scanner</span>    <span class="dim">walk · hash · exclude · report</span>
 │   ├── <span class="node">openav-signatures</span> <span class="dim">database · matching</span>
-│   ├── <span class="node">openav-analyzer</span>   <span class="dim">PE · ELF · Mach-O · scripts</span>
+│   ├── <span class="node">openav-analyzer</span>   <span class="dim">PE · ELF · Mach-O · scripts · documents</span>
 │   ├── <span class="node">openav-heuristics</span> <span class="dim">weighted rules</span>
 │   ├── <span class="node">openav-threats</span>    <span class="dim">quarantine · history</span>
 │   ├── <span class="node">openav-watch</span>      <span class="dim">real-time filesystem events</span>
@@ -1173,7 +1173,7 @@ section:first-of-type { border-top: 0; }
           <tr><td class="phase">01</td><td>Workspace, core types, errors, initial CLI</td><td><span class="check">[x]</span> implemented</td></tr>
           <tr><td class="phase">02</td><td>File &amp; recursive directory scanning, SHA-256, reports</td><td><span class="check">[x]</span> implemented</td></tr>
           <tr><td class="phase">03</td><td>Signature format, database, matching, threat identification</td><td><span class="check">[x]</span> implemented</td></tr>
-          <tr><td class="phase">04</td><td>PE / ELF / Mach-O analysis, script inspection</td><td><span class="check">[x]</span> implemented</td></tr>
+          <tr><td class="phase">04</td><td>PE / ELF / Mach-O analysis, script and document inspection</td><td><span class="check">[x]</span> implemented</td></tr>
           <tr><td class="phase">05</td><td>Heuristic rules, confidence scoring, explanations</td><td><span class="check">[x]</span> implemented</td></tr>
           <tr><td class="phase">06</td><td>Threat history, quarantine, restoration</td><td><span class="check">[x]</span> implemented</td></tr>
           <tr><td class="phase">07</td><td>Real-time &amp; behavioral detection, secure updates</td><td><span class="partial">[~]</span> partial: watch, monitor, signed updates</td></tr>

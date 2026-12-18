@@ -121,6 +121,48 @@ pub fn default_rules() -> Vec<HeuristicRule> {
             RuleCondition::Indicator(Kind::MachOWritableExecutableSegment),
         ),
         HeuristicRule::new(
+            "pdf-javascript",
+            "PDF contains JavaScript",
+            25,
+            RuleCondition::Indicator(Kind::PdfJavaScript),
+        ),
+        HeuristicRule::new(
+            "pdf-auto-action",
+            "PDF has an automatic action",
+            25,
+            RuleCondition::Indicator(Kind::PdfAutoAction),
+        ),
+        HeuristicRule::new(
+            "pdf-launch-action",
+            "PDF contains a launch action",
+            35,
+            RuleCondition::Indicator(Kind::PdfLaunchAction),
+        ),
+        HeuristicRule::new(
+            "pdf-embedded-file",
+            "PDF embeds a file",
+            20,
+            RuleCondition::Indicator(Kind::PdfEmbeddedFile),
+        ),
+        HeuristicRule::new(
+            "office-macros",
+            "OLE document contains VBA macros",
+            30,
+            RuleCondition::Indicator(Kind::OfficeMacros),
+        ),
+        HeuristicRule::new(
+            "office-embedded-object",
+            "OLE document contains an embedded object",
+            15,
+            RuleCondition::Indicator(Kind::OfficeEmbeddedObject),
+        ),
+        HeuristicRule::new(
+            "office-encrypted",
+            "OLE document is encrypted",
+            10,
+            RuleCondition::Indicator(Kind::OfficeEncrypted),
+        ),
+        HeuristicRule::new(
             "script-obfuscation",
             "script uses obfuscation or dynamic evaluation",
             25,
