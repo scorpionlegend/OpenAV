@@ -2,13 +2,19 @@
 
 use serde::Serialize;
 
-use crate::bytes::{u32_be, u32_le};
+use crate::bytes::{u32_be, u32_le, u64_be, u64_le};
 use crate::error::AnalysisError;
 use crate::indicator::{Indicator, IndicatorKind};
 
 const MAX_ARCHITECTURES: u32 = 32;
 const MAX_LOAD_COMMANDS: u32 = 10_000;
+const MAX_PARSED_COMMANDS: u32 = 256;
+const MAX_SEGMENTS: usize = 64;
 const LOAD_COMMAND_MIN_SIZE: u32 = 8;
+const LC_SEGMENT: u32 = 0x1;
+const LC_SEGMENT_64: u32 = 0x19;
+const VM_PROT_WRITE: u32 = 0x2;
+const VM_PROT_EXECUTE: u32 = 0x4;
 
 /// Flavor of Mach-O container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -17,6 +23,33 @@ pub enum MachOKind {
     Mach32,
     Mach64,
     Fat,
+}
+
+/// One Mach-O segment load command.
+#[derive(Debug, Clone, Serialize)]
+pub struct MachOSegment {
+    /// Segment name, for example `__TEXT`.
+    pub name: String,
+    /// Virtual address.
+    pub virtual_address: u64,
+    /// Virtual size.
+    pub virtual_size: u64,
+    /// Initial protection flags.
+    pub init_protection: u32,
+}
+
+impl MachOSegment {
+    /// Segment is mapped writable.
+    #[must_use]
+    pub const fn is_writable(&self) -> bool {
+        self.init_protection & VM_PROT_WRITE != 0
+    }
+
+    /// Segment is mapped executable.
+    #[must_use]
+    pub const fn is_executable(&self) -> bool {
+        self.init_protection & VM_PROT_EXECUTE != 0
+    }
 }
 
 /// Parsed Mach-O metadata.
@@ -42,6 +75,10 @@ pub struct MachOInfo {
     /// Architectures in a universal binary.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub architecture_count: Option<u32>,
+    /// Segment load commands (thin images only).
+    pub segments: Vec<MachOSegment>,
+    /// Whether load command parsing hit a cap or a truncated table.
+    pub load_commands_truncated: bool,
 }
 
 impl MachOInfo {
@@ -115,6 +152,8 @@ fn parse_fat(data: &[u8], fat64: bool) -> Result<MachOInfo, AnalysisError> {
         n_commands: None,
         size_of_commands: None,
         architecture_count: Some(count),
+        segments: Vec::new(),
+        load_commands_truncated: false,
     })
 }
 
@@ -134,6 +173,8 @@ fn parse_fat_le(data: &[u8]) -> Result<MachOInfo, AnalysisError> {
         n_commands: None,
         size_of_commands: None,
         architecture_count: Some(count),
+        segments: Vec::new(),
+        load_commands_truncated: false,
     })
 }
 
@@ -155,6 +196,9 @@ fn parse_thin(data: &[u8], is_64: bool, little_endian: bool) -> Result<MachOInfo
     let n_commands = read(16).ok_or(AnalysisError::TooShort)?;
     let size_of_commands = read(20).ok_or(AnalysisError::TooShort)?;
 
+    let (segments, load_commands_truncated) =
+        parse_load_commands(data, is_64, little_endian, n_commands, size_of_commands);
+
     Ok(MachOInfo {
         kind: if is_64 {
             MachOKind::Mach64
@@ -167,7 +211,118 @@ fn parse_thin(data: &[u8], is_64: bool, little_endian: bool) -> Result<MachOInfo
         n_commands: Some(n_commands),
         size_of_commands: Some(size_of_commands),
         architecture_count: None,
+        segments,
+        load_commands_truncated,
     })
+}
+
+fn parse_load_commands(
+    data: &[u8],
+    is_64: bool,
+    little_endian: bool,
+    n_commands: u32,
+    size_of_commands: u32,
+) -> (Vec<MachOSegment>, bool) {
+    let header_size = if is_64 { 32usize } else { 28usize };
+    let Some(region_end) = header_size.checked_add(size_of_commands as usize) else {
+        return (Vec::new(), true);
+    };
+    if region_end > data.len() {
+        return (Vec::new(), true);
+    }
+
+    let read32 = |offset: usize| {
+        if little_endian {
+            u32_le(data, offset)
+        } else {
+            u32_be(data, offset)
+        }
+    };
+    let read64 = |offset: usize| {
+        if little_endian {
+            u64_le(data, offset)
+        } else {
+            u64_be(data, offset)
+        }
+    };
+
+    let mut segments = Vec::new();
+    let mut truncated = n_commands > MAX_PARSED_COMMANDS;
+    let mut offset = header_size;
+
+    for _ in 0..n_commands.min(MAX_PARSED_COMMANDS) {
+        let Some(command) = read32(offset) else {
+            truncated = true;
+            break;
+        };
+        let Some(command_size) = read32(offset + 4) else {
+            truncated = true;
+            break;
+        };
+        if command_size < LOAD_COMMAND_MIN_SIZE {
+            truncated = true;
+            break;
+        }
+        let Some(end) = offset.checked_add(command_size as usize) else {
+            truncated = true;
+            break;
+        };
+        if end > region_end {
+            truncated = true;
+            break;
+        }
+
+        let segment = match command {
+            LC_SEGMENT if !is_64 && command_size as usize >= 56 => {
+                let name = segment_name(data, offset + 8);
+                Some(MachOSegment {
+                    name,
+                    virtual_address: u64::from(read32(offset + 24).unwrap_or(0)),
+                    virtual_size: u64::from(read32(offset + 28).unwrap_or(0)),
+                    init_protection: read32(offset + 44).unwrap_or(0),
+                })
+            }
+            LC_SEGMENT_64 if is_64 && command_size as usize >= 72 => {
+                let name = segment_name(data, offset + 8);
+                Some(MachOSegment {
+                    name,
+                    virtual_address: read64(offset + 24).unwrap_or(0),
+                    virtual_size: read64(offset + 32).unwrap_or(0),
+                    init_protection: read32(offset + 60).unwrap_or(0),
+                })
+            }
+            _ => None,
+        };
+
+        if let Some(segment) = segment {
+            if segments.len() < MAX_SEGMENTS {
+                segments.push(segment);
+            } else {
+                truncated = true;
+            }
+        }
+        offset = end;
+    }
+
+    (segments, truncated)
+}
+
+fn segment_name(data: &[u8], offset: usize) -> String {
+    let bytes = data.get(offset..offset.saturating_add(16)).unwrap_or(&[]);
+    let end = bytes
+        .iter()
+        .position(|&byte| byte == 0)
+        .unwrap_or(bytes.len());
+    bytes[..end]
+        .iter()
+        .map(|&byte| {
+            if byte.is_ascii_graphic() {
+                char::from(byte)
+            } else {
+                '?'
+            }
+        })
+        .collect()
 }
 
 /// Builds indicators from parsed Mach-O metadata.
@@ -199,6 +354,14 @@ pub(crate) fn indicators(info: &MachOInfo) -> Vec<Indicator> {
             IndicatorKind::MachOMalformed,
             "load command table is too small for the declared commands",
         ));
+    }
+    for segment in &info.segments {
+        if segment.is_writable() && segment.is_executable() {
+            indicators.push(Indicator::new(
+                IndicatorKind::MachOWritableExecutableSegment,
+                format!("segment '{}' is both writable and executable", segment.name),
+            ));
+        }
     }
     indicators
 }
@@ -240,5 +403,37 @@ mod tests {
     fn rejects_truncated_header() {
         assert_eq!(parse(&[0xcf, 0xfa]).unwrap_err(), AnalysisError::TooShort);
         assert_eq!(parse(b"nope").unwrap_err(), AnalysisError::BadMagic);
+    }
+
+    #[test]
+    fn parses_segments_and_flags_wx() {
+        let info = parse(&crate::fixtures::macho64_with_segment(6)).unwrap();
+        assert_eq!(info.segments.len(), 1);
+        assert_eq!(info.segments[0].name, "__TEXT");
+        assert!(info.segments[0].is_writable());
+        assert!(info.segments[0].is_executable());
+        assert!(!info.load_commands_truncated);
+
+        let kinds: Vec<IndicatorKind> = indicators(&info).iter().map(|i| i.kind).collect();
+        assert!(kinds.contains(&IndicatorKind::MachOWritableExecutableSegment));
+    }
+
+    #[test]
+    fn read_execute_segment_is_not_flagged() {
+        let info = parse(&crate::fixtures::macho64_with_segment(5)).unwrap();
+        assert!(
+            !indicators(&info)
+                .iter()
+                .any(|i| i.kind == IndicatorKind::MachOWritableExecutableSegment)
+        );
+    }
+
+    #[test]
+    fn truncated_load_commands_are_marked() {
+        let mut data = crate::fixtures::macho64_with_segment(6);
+        data.truncate(40);
+        let info = parse(&data).unwrap();
+        assert!(info.load_commands_truncated);
+        assert!(info.segments.is_empty());
     }
 }

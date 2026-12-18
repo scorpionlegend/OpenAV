@@ -115,6 +115,12 @@ pub fn default_rules() -> Vec<HeuristicRule> {
             RuleCondition::Indicator(Kind::ElfExecutableStack),
         ),
         HeuristicRule::new(
+            "macho-wx-segment",
+            "Mach-O segment is writable and executable",
+            25,
+            RuleCondition::Indicator(Kind::MachOWritableExecutableSegment),
+        ),
+        HeuristicRule::new(
             "script-obfuscation",
             "script uses obfuscation or dynamic evaluation",
             25,

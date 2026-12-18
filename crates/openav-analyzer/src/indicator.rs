@@ -24,6 +24,8 @@ pub enum IndicatorKind {
     ElfExecutableStack,
     /// A Mach-O load-command table is inconsistent.
     MachOMalformed,
+    /// A Mach-O segment is both writable and executable.
+    MachOWritableExecutableSegment,
     /// A script contains obfuscation or dynamic-evaluation primitives.
     ScriptObfuscation,
     /// A script references risky APIs or interpreters.
@@ -48,6 +50,7 @@ impl IndicatorKind {
             Self::ElfWritableExecutableSegment => "elf-writable-executable-segment",
             Self::ElfExecutableStack => "elf-executable-stack",
             Self::MachOMalformed => "macho-malformed",
+            Self::MachOWritableExecutableSegment => "macho-writable-executable-segment",
             Self::ScriptObfuscation => "script-obfuscation",
             Self::ScriptSuspiciousApi => "script-suspicious-api",
             Self::ScriptDownloadExecute => "script-download-execute",

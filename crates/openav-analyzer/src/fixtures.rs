@@ -142,6 +142,27 @@ pub(crate) fn macho64(n_commands: u32, size_of_commands: u32) -> Vec<u8> {
     data
 }
 
+/// A thin 64-bit Mach-O with one `__TEXT` segment command.
+pub(crate) fn macho64_with_segment(init_protection: u32) -> Vec<u8> {
+    let mut data = vec![0u8; 32 + 72];
+    data[..4].copy_from_slice(&0xfeed_facfu32.to_le_bytes());
+    data[4..8].copy_from_slice(&0x0100_000cu32.to_le_bytes()); // ARM64
+    data[12..16].copy_from_slice(&2u32.to_le_bytes()); // MH_EXECUTE
+    data[16..20].copy_from_slice(&1u32.to_le_bytes()); // ncmds
+    data[20..24].copy_from_slice(&72u32.to_le_bytes()); // sizeofcmds
+
+    let base = 32;
+    data[base..base + 4].copy_from_slice(&0x19u32.to_le_bytes()); // LC_SEGMENT_64
+    data[base + 4..base + 8].copy_from_slice(&72u32.to_le_bytes());
+    data[base + 8..base + 14].copy_from_slice(b"__TEXT");
+    data[base + 24..base + 32].copy_from_slice(&0x1_0000_0000u64.to_le_bytes());
+    data[base + 32..base + 40].copy_from_slice(&0x1000u64.to_le_bytes());
+    data[base + 48..base + 56].copy_from_slice(&0x1000u64.to_le_bytes());
+    data[base + 56..base + 60].copy_from_slice(&7u32.to_le_bytes()); // maxprot
+    data[base + 60..base + 64].copy_from_slice(&init_protection.to_le_bytes());
+    data
+}
+
 pub(crate) fn macho_fat(architectures: u32) -> Vec<u8> {
     let mut data = vec![0u8; 8 + 20 * architectures as usize];
     data[..4].copy_from_slice(&0xcafe_babeu32.to_be_bytes());
