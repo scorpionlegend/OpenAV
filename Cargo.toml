@@ -19,6 +19,7 @@ openav-threats = { path = "crates/openav-threats" }
 openav-watch = { path = "crates/openav-watch" }
 openav-updates = { path = "crates/openav-updates" }
 openav-behavior = { path = "crates/openav-behavior" }
+openav-patterns = { path = "crates/openav-patterns" }
 clap = { version = "4", features = ["derive"] }
 ctrlc = "3"
 toml = "1"

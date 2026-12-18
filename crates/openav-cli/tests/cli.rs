@@ -1150,3 +1150,71 @@ fn allowlist_suppresses_detection() {
     ]);
     assert_eq!(output.status.code(), Some(1));
 }
+
+#[test]
+fn custom_pattern_rules_detect_files() {
+    let dir = TempDir::new("patterns");
+    let rules = dir.write(
+        "test.toml",
+        br#"
+[[rule]]
+id = "unit-pattern"
+name = "Unit.Pattern"
+severity = "high"
+classification = "malware"
+source = "unit-test"
+license = "mit"
+ascii = ["OPENAV-PATTERN-FIXTURE"]
+"#,
+    );
+    let matching = dir.write("matching.bin", b"prefix OPENAV-PATTERN-FIXTURE suffix");
+    let clean = dir.write("clean.bin", b"ordinary content");
+
+    let output = run([
+        "scan",
+        "file",
+        matching.to_str().unwrap(),
+        "--rules",
+        rules.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let value = json(&output);
+    assert_eq!(
+        value["report"]["detections"][0]["threat_name"],
+        "Unit.Pattern"
+    );
+    assert_eq!(value["report"]["detections"][0]["detector"], "signature");
+
+    let output = run([
+        "scan",
+        "file",
+        clean.to_str().unwrap(),
+        "--rules",
+        rules.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(output.status.success());
+    assert!(
+        json(&output)["report"]["detections"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn invalid_pattern_rules_exit_two() {
+    let dir = TempDir::new("patterns-invalid");
+    let rules = dir.write("bad.toml", b"[[rule]]\nid = \"x\"\n");
+    let file = dir.write("sample.bin", b"x");
+    let output = run([
+        "scan",
+        "file",
+        file.to_str().unwrap(),
+        "--rules",
+        rules.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("invalid pattern rules"));
+}

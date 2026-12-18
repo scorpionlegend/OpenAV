@@ -44,6 +44,7 @@ pub(crate) struct ScanSettings {
 #[serde(deny_unknown_fields)]
 pub(crate) struct SignatureSettings {
     pub path: Option<PathBuf>,
+    pub rules: Option<PathBuf>,
 }
 
 /// `[storage]` defaults.

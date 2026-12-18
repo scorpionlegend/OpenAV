@@ -22,6 +22,7 @@ use openav_core::{
     Detection, OpenAvError, Result, ScanConfig, ScanReport, Severity, ThreatClassification,
 };
 use openav_heuristics::{HeuristicDetector, HeuristicEngine, HeuristicResult, MAX_SCORE};
+use openav_patterns::{PatternDetector, PatternRuleSet};
 use openav_scanner::{HashAllowlist, ProgressReporter, Scanner};
 use openav_signatures::database::BUILTIN_DB_LABEL;
 use openav_signatures::{
@@ -182,6 +183,9 @@ struct CommonScanOptions {
     /// Use this signature database instead of the built-in one
     #[arg(long, value_name = "PATH")]
     signatures: Option<PathBuf>,
+    /// Use this pattern rule file instead of the built-in rules
+    #[arg(long, value_name = "PATH")]
+    rules: Option<PathBuf>,
     /// Emit a machine-readable JSON report
     #[arg(long)]
     json: bool,
@@ -218,6 +222,9 @@ struct WatchArgs {
     /// Use this signature database instead of the built-in one
     #[arg(long, value_name = "PATH")]
     signatures: Option<PathBuf>,
+    /// Use this pattern rule file instead of the built-in rules
+    #[arg(long, value_name = "PATH")]
+    rules: Option<PathBuf>,
     /// Disable heuristic scoring
     #[arg(long)]
     no_heuristics: bool,
@@ -548,6 +555,10 @@ fn scan_file(
     config.scan_archives = file_config.archives_enabled(options.no_archives);
     options.no_heuristics = !file_config.heuristics_enabled(options.no_heuristics);
     options.signatures = file_config.signatures_path(options.signatures.as_deref());
+    options.rules = options
+        .rules
+        .take()
+        .or_else(|| file_config.signatures.rules.clone());
     execute_scan(&args.path, config, &options, false, data_dir)
 }
 
@@ -571,6 +582,10 @@ fn scan_directory(
     config.scan_archives = file_config.archives_enabled(options.no_archives);
     options.no_heuristics = !file_config.heuristics_enabled(options.no_heuristics);
     options.signatures = file_config.signatures_path(options.signatures.as_deref());
+    options.rules = options
+        .rules
+        .take()
+        .or_else(|| file_config.signatures.rules.clone());
     execute_scan(&args.path, config, &options, true, data_dir)
 }
 
@@ -725,6 +740,7 @@ fn execute_scan(
 ) -> Result<ExitCode> {
     let database = load_signatures(options.signatures.as_deref(), data_dir)?;
     let signature_detector = SignatureDetector::new(database);
+    let pattern_detector = PatternDetector::new(load_pattern_rules(options.rules.as_deref())?);
     let heuristic_detector = HeuristicDetector::with_default_rules();
     let mut scanner = Scanner::new(config)?;
     if let Some(data_dir) = data_dir {
@@ -732,6 +748,7 @@ fn execute_scan(
         scanner.set_allowlist(HashAllowlist::from_hex(hashes)?);
     }
     scanner.add_detector(&signature_detector);
+    scanner.add_detector(&pattern_detector);
     if !options.no_heuristics {
         scanner.add_detector(&heuristic_detector);
     }
@@ -1013,6 +1030,11 @@ fn watch_command(
         data_dir,
     )?;
     let signature_detector = SignatureDetector::new(database);
+    let pattern_detector = PatternDetector::new(load_pattern_rules(
+        args.rules
+            .as_deref()
+            .or(file_config.signatures.rules.as_deref()),
+    )?);
     let heuristic_detector = if file_config.heuristics_enabled(args.no_heuristics) {
         Some(HeuristicDetector::with_default_rules())
     } else {
@@ -1065,6 +1087,7 @@ fn watch_command(
             };
             scanner.set_allowlist(allowlist.clone());
             scanner.add_detector(&signature_detector);
+            scanner.add_detector(&pattern_detector);
             if let Some(heuristics) = &heuristic_detector {
                 scanner.add_detector(heuristics);
             }
@@ -1331,6 +1354,13 @@ fn update_source(location: &str) -> Result<Box<dyn UpdateSource>> {
         Ok(Box::new(HttpSource::new(location)?))
     } else {
         Ok(Box::new(DirectorySource::new(location)))
+    }
+}
+
+fn load_pattern_rules(path: Option<&Path>) -> Result<PatternRuleSet> {
+    match path {
+        Some(path) => PatternRuleSet::load(path),
+        None => PatternRuleSet::builtin(),
     }
 }
 
@@ -1611,7 +1641,7 @@ fn status(json_output: bool) -> Result<ExitCode> {
                 "updated": database.updated(),
                 "signatures": database.len(),
             },
-            "detectors": ["signatures", "heuristics"],
+            "detectors": ["signatures", "patterns", "heuristics"],
             "file_analysis": true,
             "heuristics": true,
             "threat_management": true,
@@ -1629,7 +1659,9 @@ fn status(json_output: bool) -> Result<ExitCode> {
             "Signature database: {BUILTIN_DB_LABEL} ({} signatures)",
             database.len()
         );
-        println!("Detectors enabled: signatures (SHA-256), heuristics (weighted rules)");
+        println!(
+            "Detectors enabled: signatures (SHA-256), patterns (byte rules), heuristics (weighted rules)"
+        );
         println!("File analysis: available (openav analyze file <path>)");
         println!("Heuristics: enabled (explainable, advisory)");
         println!("Threat management: quarantine + history available");

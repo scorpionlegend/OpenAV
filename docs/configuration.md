@@ -22,6 +22,7 @@ heuristics = true
 
 [signatures]
 path = "rules/signatures/openav.sigdb"
+rules = "rules/patterns/openav.toml"
 
 [storage]
 data_dir = "./openav-data"

@@ -1,0 +1,13 @@
+# OpenAV builtin pattern rules
+#
+# Format documentation: docs/patterns.md
+# Rules are MIT-licensed like the rest of the OpenAV database.
+
+[[rule]]
+id = "eicar-ascii"
+name = "EICAR-Test-Pattern"
+severity = "medium"
+classification = "test-file"
+source = "internal"
+license = "mit"
+ascii = ["EICAR-STANDARD-ANTIVIRUS-TEST-FILE"]

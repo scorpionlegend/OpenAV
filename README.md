@@ -27,6 +27,7 @@ antivirus.
 | Versioned, strictly validated signature databases | Implemented |
 | Signature database curation: `add`, `merge`, `verify`, `stats` | Implemented |
 | Per-entry provenance (source + license) | Implemented (format v2) |
+| TOML pattern rules (hex wildcards + ASCII) | Implemented (`--rules`)
 | Signature-based detection with explainable findings | Implemented |
 | CLI: `scan`, `analyze`, `quarantine`, `history`, `watch`, `update`, `signatures`, `status` | Implemented |
 | PE / ELF / Mach-O structural analysis | Implemented (`openav analyze file`) |
@@ -204,6 +205,7 @@ See [docs/security.md](docs/security.md) for the full threat model.
 - [Architecture](docs/architecture.md)
 - [Security model](docs/security.md)
 - [Signature database format](docs/signatures.md)
+- [Pattern rules](docs/patterns.md)
 - [Configuration](docs/configuration.md)
 - [Update channel](docs/updates.md)
 - [Testing](docs/testing.md)

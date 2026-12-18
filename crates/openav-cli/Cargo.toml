@@ -21,6 +21,7 @@ openav-threats = { workspace = true }
 openav-watch = { workspace = true }
 openav-updates = { workspace = true }
 openav-behavior = { workspace = true }
+openav-patterns = { workspace = true }
 clap = { workspace = true }
 ctrlc = { workspace = true }
 serde = { workspace = true }
