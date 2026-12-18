@@ -278,14 +278,13 @@ fn from_content(text: &str) -> Option<ScriptLanguage> {
         .trim_start_matches('\u{feff}')
         .trim_start()
         .to_ascii_lowercase();
+    // Only strong, start-of-file markers are trusted. Substring markers such
+    // as "wscript." or "$psversiontable" match ordinary source code that
+    // merely mentions those APIs, which caused false positives.
     if trimmed.starts_with("@echo off") {
         Some(ScriptLanguage::Batch)
     } else if trimmed.starts_with("<?php") {
         Some(ScriptLanguage::Php)
-    } else if trimmed.contains("$psversiontable") {
-        Some(ScriptLanguage::PowerShell)
-    } else if trimmed.contains("wscript.") || trimmed.contains("createobject(") {
-        Some(ScriptLanguage::VbScript)
     } else {
         None
     }
