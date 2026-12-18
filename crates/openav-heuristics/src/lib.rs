@@ -1,8 +1,18 @@
-//! Heuristic malware detection for OpenAV.
+//! Explainable heuristic malware detection for OpenAV.
 //!
-//! Planned for Phase 5 of the roadmap: weighted rules over structural facts
-//! produced by `openav-analyzer`, with confidence scoring and human-readable
-//! explanations. Heuristic findings will be classified as suspicious, never
-//! as confirmed malware, and the engine will not delete files based on them.
+//! The engine evaluates weighted rules over structural facts produced by
+//! [`openav_analyzer`]. Findings are always classified as
+//! [`Suspicious`](openav_core::ThreatClassification::Suspicious), never as
+//! confirmed malware, and every result lists the rules that contributed to
+//! its score.
 //!
-//! No heuristic rules are implemented yet.
+//! Heuristics are advisory: OpenAV never deletes or quarantines a file based
+//! on a heuristic finding alone.
+
+pub mod detector;
+pub mod engine;
+pub mod rules;
+
+pub use detector::HeuristicDetector;
+pub use engine::{DEFAULT_THRESHOLD, HeuristicEngine, HeuristicResult, MAX_SCORE, MatchedRule};
+pub use rules::{HeuristicRule, RuleCondition, default_rules};

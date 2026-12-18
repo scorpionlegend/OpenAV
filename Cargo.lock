@@ -202,6 +202,7 @@ dependencies = [
  "clap",
  "openav-analyzer",
  "openav-core",
+ "openav-heuristics",
  "openav-scanner",
  "openav-signatures",
  "serde_json",
@@ -218,6 +219,10 @@ dependencies = [
 [[package]]
 name = "openav-heuristics"
 version = "0.1.0"
+dependencies = [
+ "openav-analyzer",
+ "openav-core",
+]
 
 [[package]]
 name = "openav-scanner"

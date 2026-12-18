@@ -12,6 +12,7 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand};
 use openav_analyzer::{FileAnalysis, analyze_with_path};
 use openav_core::{Detection, OpenAvError, Result, ScanConfig, ScanReport};
+use openav_heuristics::{HeuristicDetector, HeuristicEngine, HeuristicResult, MAX_SCORE};
 use openav_scanner::{ProgressReporter, Scanner};
 use openav_signatures::database::BUILTIN_DB_LABEL;
 use openav_signatures::{SignatureDatabase, SignatureDetector};
@@ -129,6 +130,9 @@ struct CommonScanOptions {
     /// Exclude paths matching this glob (repeatable)
     #[arg(long, value_name = "GLOB")]
     exclude: Vec<String>,
+    /// Disable heuristic scoring during the scan
+    #[arg(long)]
+    no_heuristics: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -202,16 +206,34 @@ fn analyze_file(args: AnalyzeFileArgs) -> Result<ExitCode> {
     }
     let header = read_header(&args.path, args.header_size)?;
     let analysis = analyze_with_path(&header, metadata.len(), &args.path);
+    let heuristics = HeuristicEngine::default().evaluate(&analysis);
 
     if args.json {
+        let matched_rules = heuristics
+            .matched_rules
+            .iter()
+            .map(|rule| {
+                json!({
+                    "id": rule.id,
+                    "description": rule.description,
+                    "weight": rule.weight,
+                })
+            })
+            .collect::<Vec<_>>();
         print_json(&json!({
             "tool": "openav",
             "version": env!("CARGO_PKG_VERSION"),
             "path": args.path.display().to_string(),
             "analysis": analysis,
+            "heuristics": {
+                "score": heuristics.score,
+                "threshold": heuristics.threshold,
+                "triggered": heuristics.triggered(),
+                "matched_rules": matched_rules,
+            },
         }))?;
     } else {
-        print_analysis(&args.path, &analysis);
+        print_analysis(&args.path, &analysis, &heuristics);
     }
 
     Ok(ExitCode::SUCCESS)
@@ -225,7 +247,7 @@ fn read_header(path: &Path, limit: usize) -> Result<Vec<u8>> {
     Ok(header)
 }
 
-fn print_analysis(path: &Path, analysis: &FileAnalysis) {
+fn print_analysis(path: &Path, analysis: &FileAnalysis, heuristics: &HeuristicResult) {
     println!("OpenAV {} file analysis", env!("CARGO_PKG_VERSION"));
     println!("Path: {}", path.display());
     println!(
@@ -295,6 +317,22 @@ fn print_analysis(path: &Path, analysis: &FileAnalysis) {
             println!("  [{}] {}", indicator.kind, indicator.description);
         }
     }
+
+    let verdict = if heuristics.triggered() {
+        "would be reported as suspicious"
+    } else {
+        "below detection threshold"
+    };
+    println!(
+        "Heuristic score: {}/{MAX_SCORE} (threshold {}) - {verdict}",
+        heuristics.score, heuristics.threshold
+    );
+    if !heuristics.matched_rules.is_empty() {
+        println!("Matched rules:");
+        for rule in &heuristics.matched_rules {
+            println!("  +{:<3} {:<30} {}", rule.weight, rule.id, rule.description);
+        }
+    }
 }
 
 fn execute_scan(
@@ -304,9 +342,13 @@ fn execute_scan(
     directory: bool,
 ) -> Result<ExitCode> {
     let database = load_signatures(options.signatures.as_deref())?;
-    let detector = SignatureDetector::new(database);
+    let signature_detector = SignatureDetector::new(database);
+    let heuristic_detector = HeuristicDetector::with_default_rules();
     let mut scanner = Scanner::new(config)?;
-    scanner.add_detector(&detector);
+    scanner.add_detector(&signature_detector);
+    if !options.no_heuristics {
+        scanner.add_detector(&heuristic_detector);
+    }
 
     let mut reporter = CliReporter::new(options.verbose);
     let report = if directory {
@@ -385,9 +427,9 @@ fn status(json_output: bool) -> Result<ExitCode> {
                 "updated": database.updated(),
                 "signatures": database.len(),
             },
-            "detectors": ["signatures"],
+            "detectors": ["signatures", "heuristics"],
             "file_analysis": true,
-            "heuristics": false,
+            "heuristics": true,
             "real_time_protection": false,
         }))?;
     } else {
@@ -397,9 +439,9 @@ fn status(json_output: bool) -> Result<ExitCode> {
             "Signature database: {BUILTIN_DB_LABEL} ({} signatures)",
             database.len()
         );
-        println!("Detectors enabled: signatures (SHA-256)");
+        println!("Detectors enabled: signatures (SHA-256), heuristics (weighted rules)");
         println!("File analysis: available (openav analyze file <path>)");
-        println!("Heuristics: not implemented yet");
+        println!("Heuristics: enabled (explainable, advisory)");
         println!("Real-time protection: not available");
         println!();
         println!(

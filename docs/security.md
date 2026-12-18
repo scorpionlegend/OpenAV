@@ -46,8 +46,9 @@ Adversaries and hazards:
 
 ## Known limitations
 
-- Only SHA-256 signature detection is implemented. There are no heuristics,
-  behavioral detection, or real-time protection yet.
+- SHA-256 signature detection and advisory heuristic scoring are implemented.
+  There is no behavioral detection or real-time protection yet, and heuristic
+  findings can be false positives or false negatives.
 - Hash-based detection only finds byte-identical known files.
 - Hard links may cause the same contents to be scanned more than once; this is
   a performance issue, not a safety issue.

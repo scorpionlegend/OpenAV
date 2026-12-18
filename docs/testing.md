@@ -16,6 +16,7 @@ Test coverage by area:
 | scanner | recursive/non-recursive traversal, exclusions, size limits, bounded headers, known SHA-256 vectors, clean files, symlink cycles (Unix), missing paths |
 | signatures | database parsing, EICAR entry lookup, duplicates, malformed digests, unknown directives, version checks |
 | analyzer | format identification, bounded PE/ELF/Mach-O parsing, truncated and malformed headers, script indicators, entropy |
+| heuristics | rule matching, threshold behavior, score capping, confidence bounds, threat naming, scanner detector integration |
 | CLI | version/help, status, clean scan, signature match with exit code 1, JSON shape, recursion, exclusions, file analysis, error exit codes |
 
 Tests create fixtures in a unique temporary directory and remove them on

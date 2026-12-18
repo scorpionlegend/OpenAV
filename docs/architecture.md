@@ -13,7 +13,7 @@ openav-core          (no engine dependencies)
    │     │                          ▲
    │     └──────── openav-scanner ──┘ (only through core::Detector)
    │
-   └── openav-analyzer ──▶ openav-heuristics (Phase 5)
+   └── openav-analyzer ──▶ openav-heuristics
 
 openav-cli ──▶ openav-core, openav-scanner, openav-signatures
 ```
@@ -61,18 +61,27 @@ pub trait Detector: Send + Sync {
 ```
 
 This keeps detection crates independent of traversal, reporting, and the CLI.
-The signature detector uses the SHA-256 digest. Future analyzers use the
-bounded header. Heuristics will consume analyzer output and produce
-`Suspicious` classifications with an explicit score and explanation, never a
-silent "malware" verdict.
+The signature detector uses the SHA-256 digest, analyzers use the bounded
+header, and heuristics consume analyzer output. Heuristic findings are always
+`Suspicious` with an explicit score and explanation, never a silent "malware"
+verdict.
 
 ## File analysis
 
 `openav-analyzer` inspects a bounded header on demand (`openav analyze file`):
 format identification, entropy, bounds-checked PE/ELF/Mach-O headers, and
 script language and indicator extraction. It reports structural facts and
-indicators, never a malware verdict. Heuristic scoring of those facts is
-Phase 5.
+indicators, never a malware verdict.
+
+## Heuristic scoring
+
+`openav-heuristics` evaluates weighted rules over analyzer facts (for example
+a writable+executable PE section, an executable ELF stack, or a script that
+downloads and executes content). The score is capped at 100; results at or
+above the threshold (default 50) become `Suspicious` detections with a
+confidence derived from the score and an explanation listing every matched
+rule. A single weak indicator stays below the threshold. Findings are
+advisory: the engine never deletes or quarantines on a heuristic alone.
 
 ## Design constraints
 

@@ -4,10 +4,11 @@ OpenAV is a modular, cross-platform antivirus engine written in Rust. It is
 designed as a reusable engine that applications can embed, with a CLI
 (`openav`) for testing and day-to-day use.
 
-**Status: development preview (Phases 1-4).** OpenAV performs SHA-256
-signature scanning over files and directories, plus safe on-demand file
-analysis. It is **not** a substitute for a production antivirus and does not
-yet claim heuristic or behavioral protection.
+**Status: development preview (Phases 1-5).** OpenAV performs SHA-256
+signature scanning plus explainable heuristic scoring, with safe on-demand
+file analysis. Heuristic findings are advisory and never trigger automatic
+deletion. It is **not** a substitute for a production antivirus and does not
+yet provide behavioral or real-time protection.
 
 ## Features
 
@@ -21,7 +22,7 @@ yet claim heuristic or behavioral protection.
 | Signature-based detection with explainable findings | Implemented |
 | CLI: `scan`, `analyze`, `signatures`, `status`, JSON output, exit codes | Implemented |
 | PE / ELF / Mach-O structural analysis | Implemented (`openav analyze file`) |
-| Heuristic scoring and confidence | Planned (Phase 5) |
+| Heuristic scoring and confidence | Implemented (advisory, explainable) |
 | Quarantine, threat history, restoration | Planned (Phase 6) |
 | Real-time / behavioral detection, secure updates | Planned (Phase 7) |
 
@@ -46,6 +47,9 @@ openav scan directory ./downloads --recursive --json
 # Inspect file structure without executing it
 openav analyze file some-file.exe
 openav analyze file suspicious.ps1 --json
+
+# Heuristic scoring is advisory and can be disabled
+openav scan file some-file.exe --no-heuristics
 
 # Database and engine status
 openav signatures info
@@ -86,7 +90,7 @@ OpenAV/
 │   ├── openav-scanner/   # traversal, hashing, exclusions, reports
 │   ├── openav-signatures/# signature database + signature detector
 │   ├── openav-analyzer/  # PE/ELF/Mach-O and script analysis
-│   ├── openav-heuristics/# heuristic scoring (Phase 5)
+│   ├── openav-heuristics/# weighted heuristic scoring
 │   └── openav-cli/       # the `openav` binary
 ├── rules/signatures/     # built-in signature database
 ├── tests/                # cross-crate assets (workspace-level)
@@ -121,8 +125,9 @@ for detection in &report.detections {
 - Files are streamed; only a bounded header prefix is held in memory.
 - Symbolic-link cycles are detected by canonical directory tracking.
 - Signature databases are treated as untrusted input and validated.
-- Heuristic and behavioral detection, quarantine, and definition updates are
-  not implemented yet.
+- Heuristics are advisory and can produce false positives or negatives.
+- Behavioral detection, quarantine, and definition updates are not
+  implemented yet.
 - No real-time protection is provided.
 
 See [docs/security.md](docs/security.md) for the full threat model.
