@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "database_version": "2026.12.18",
+  "file": "openav.sigdb",
+  "size": 669,
+  "sha256": "2f1847fd21f7eb694e2d6543f7b3fa95c565979178163a33b4e9c675d27f482c",
+  "signature": "6cd65dd699d2a9e18c052d5169572db37ec8aaf671662fbe159da4a587e00129a1297f78a86eb73de5b0c04e7068c3b6a97c065a76b42061b7bd2f3744e36d09"
+}

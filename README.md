@@ -179,6 +179,7 @@ See [docs/security.md](docs/security.md) for the full threat model.
 - [Architecture](docs/architecture.md)
 - [Security model](docs/security.md)
 - [Signature database format](docs/signatures.md)
+- [Update channel](docs/updates.md)
 - [Testing](docs/testing.md)
 - [Contributing](CONTRIBUTING.md)
 

@@ -12,3 +12,7 @@ Thumbs.db
 # Local scan output
 *.scan.json
 /tmp/
+
+# Signing material must never be committed
+*.key
+channel-keys/
