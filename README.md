@@ -202,6 +202,7 @@ See [docs/security.md](docs/security.md) for the full threat model.
 
 ## Documentation
 
+- [Changelog](CHANGELOG.md)
 - [Architecture](docs/architecture.md)
 - [Security model](docs/security.md)
 - [Signature database format](docs/signatures.md)
