@@ -21,6 +21,8 @@ automatic deletion. It is **not** a substitute for a production antivirus.
 | Streaming SHA-256 hashing with bounded header reads | Implemented |
 | Exclusion patterns, symlink cycle protection, per-file error recovery | Implemented |
 | Versioned, strictly validated signature databases | Implemented |
+| Signature database curation: `add`, `merge`, `verify`, `stats` | Implemented |
+| Per-entry provenance (source + license) | Implemented (format v2) |
 | Signature-based detection with explainable findings | Implemented |
 | CLI: `scan`, `analyze`, `quarantine`, `history`, `watch`, `update`, `signatures`, `status` | Implemented |
 | PE / ELF / Mach-O structural analysis | Implemented (`openav analyze file`) |
@@ -71,6 +73,7 @@ openav update status
 
 # Database and engine status
 openav signatures info
+openav signatures stats
 openav status
 ```
 

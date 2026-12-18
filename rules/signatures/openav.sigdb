@@ -4,12 +4,14 @@
 # docs/signatures.md and crates/openav-signatures/src/database.rs.
 #
 # Entries are SHA-256 digests of complete files.
+# Line format (version 2):
+#   sha256 <digest> <severity> <classification> <source> <license> <threat name>
 
-openav-sigdb 1
+openav-sigdb 2
 
 name OpenAV Builtin Signatures
 updated 2026-12-18
 
 # EICAR antivirus test file: the harmless industry-standard test string.
 # It is used to verify that scanning and reporting work end to end.
-sha256 275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f medium test-file EICAR-Test-File
+sha256 275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f medium test-file internal mit EICAR-Test-File

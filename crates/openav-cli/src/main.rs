@@ -4,7 +4,7 @@
 //! formatting, and exit codes live here, while scanning and detection live in
 //! `openav-scanner` and `openav-signatures`.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -12,17 +12,22 @@ use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
 use openav_analyzer::{FileAnalysis, analyze_with_path};
-use openav_core::{Detection, OpenAvError, Result, ScanConfig, ScanReport, ThreatClassification};
+use openav_core::{
+    Detection, OpenAvError, Result, ScanConfig, ScanReport, Severity, ThreatClassification,
+};
 use openav_heuristics::{HeuristicDetector, HeuristicEngine, HeuristicResult, MAX_SCORE};
 use openav_scanner::{ProgressReporter, Scanner};
 use openav_signatures::database::BUILTIN_DB_LABEL;
-use openav_signatures::{SignatureDatabase, SignatureDetector};
+use openav_signatures::{
+    DatabaseBuilder, MergePolicy, SignatureDatabase, SignatureDetector, SignatureEntry,
+};
 use openav_threats::{QuarantineEntry, ThreatManager, ThreatRecord, default_data_dir};
 use openav_updates::{
     DirectorySource, apply_update, check_update, installed_state, parse_public_key, rollback,
 };
 use openav_watch::{WatchConfig, WatchEventKind, watch};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -294,6 +299,94 @@ enum SignaturesCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Add a file hash to a signature database
+    Add(AddSignatureArgs),
+    /// Merge signature databases into one
+    Merge(MergeSignatureArgs),
+    /// Validate a signature database
+    Verify {
+        /// Database to validate (defaults to the built-in database)
+        #[arg(long, value_name = "PATH")]
+        db: Option<PathBuf>,
+        /// Emit machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show entry counts grouped by metadata
+    Stats {
+        /// Database to inspect (defaults to the built-in database)
+        #[arg(long, value_name = "PATH")]
+        db: Option<PathBuf>,
+        /// Emit machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+struct AddSignatureArgs {
+    /// File whose SHA-256 digest should be added
+    file: PathBuf,
+    /// Database to modify (created when missing)
+    #[arg(long, value_name = "PATH")]
+    db: PathBuf,
+    /// Threat name for the entry
+    #[arg(long, value_name = "NAME")]
+    name: String,
+    /// Severity: informational, low, medium, high, critical
+    #[arg(long, default_value = "medium")]
+    severity: String,
+    /// Classification: malware, suspicious, potentially-unwanted, test-file
+    #[arg(long, default_value = "malware")]
+    classification: String,
+    /// Where the indicator came from
+    #[arg(long, default_value = "unknown")]
+    source: String,
+    /// License the indicator is contributed under
+    #[arg(long, default_value = "unknown")]
+    license: String,
+    /// Emit machine-readable JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Args)]
+struct MergeSignatureArgs {
+    /// Input databases
+    #[arg(required = true, num_args = 1..)]
+    inputs: Vec<PathBuf>,
+    /// Output database
+    #[arg(long, value_name = "PATH")]
+    output: PathBuf,
+    /// Name for the merged database
+    #[arg(long)]
+    name: Option<String>,
+    /// Updated value for the merged database
+    #[arg(long)]
+    updated: Option<String>,
+    /// Policy for digests that exist with different metadata
+    #[arg(long, value_enum, default_value_t = ConflictPolicy::Error)]
+    on_conflict: ConflictPolicy,
+    /// Emit machine-readable JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum ConflictPolicy {
+    Error,
+    First,
+    Last,
+}
+
+impl ConflictPolicy {
+    fn merge_policy(self) -> MergePolicy {
+        match self {
+            Self::Error => MergePolicy::Error,
+            Self::First => MergePolicy::KeepFirst,
+            Self::Last => MergePolicy::KeepLast,
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -915,7 +1008,214 @@ fn signatures_command(command: SignaturesCommand) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        SignaturesCommand::Add(args) => signatures_add(args),
+        SignaturesCommand::Merge(args) => signatures_merge(args),
+        SignaturesCommand::Verify {
+            db,
+            json: json_output,
+        } => signatures_verify(db.as_deref(), json_output),
+        SignaturesCommand::Stats {
+            db,
+            json: json_output,
+        } => signatures_stats(db.as_deref(), json_output),
     }
+}
+
+fn signatures_add(args: AddSignatureArgs) -> Result<ExitCode> {
+    let (file_size, digest) = sha256_file(&args.file)?;
+    let severity = Severity::parse(&args.severity)
+        .ok_or_else(|| OpenAvError::config(format!("unknown severity '{}'", args.severity)))?;
+    let classification = ThreatClassification::parse(&args.classification).ok_or_else(|| {
+        OpenAvError::config(format!("unknown classification '{}'", args.classification))
+    })?;
+
+    let entry = SignatureEntry::new(digest, args.name.clone(), severity, classification)
+        .with_provenance(Some(args.source), Some(args.license));
+
+    let mut builder = if args.db.exists() {
+        DatabaseBuilder::from_database(&SignatureDatabase::load(&args.db)?)
+    } else {
+        DatabaseBuilder::new(Some("OpenAV Local Database".to_string()), None)
+    };
+    builder.insert(entry, MergePolicy::Error)?;
+    let added = builder.summary().added > 0;
+    if added {
+        builder.build().save(&args.db)?;
+    }
+
+    let digest = openav_core::hex::encode(&digest);
+    if args.json {
+        print_json(&json!({
+            "database": args.db.display().to_string(),
+            "sha256": digest,
+            "file_size": file_size,
+            "threat_name": args.name,
+            "added": added,
+        }))?;
+    } else if added {
+        println!("Added {digest} ({}) to {}", args.name, args.db.display());
+    } else {
+        println!("{digest} is already present in {}", args.db.display());
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn signatures_merge(args: MergeSignatureArgs) -> Result<ExitCode> {
+    let policy = args.on_conflict.merge_policy();
+    let mut builder = DatabaseBuilder::new(
+        args.name
+            .or_else(|| Some("OpenAV Merged Database".to_string())),
+        args.updated,
+    );
+
+    let mut inputs = Vec::new();
+    for input in &args.inputs {
+        let database = SignatureDatabase::load(input)?;
+        let summary = builder.merge(&database, policy)?;
+        inputs.push(json!({
+            "path": input.display().to_string(),
+            "entries": database.len(),
+            "added": summary.added,
+            "duplicates": summary.duplicates,
+            "conflicts": summary.conflicts,
+        }));
+    }
+
+    let summary = builder.summary();
+    let merged = builder.build();
+    merged.save(&args.output)?;
+
+    if args.json {
+        print_json(&json!({
+            "output": args.output.display().to_string(),
+            "entries": merged.len(),
+            "added": summary.added,
+            "duplicates": summary.duplicates,
+            "conflicts": summary.conflicts,
+            "inputs": inputs,
+        }))?;
+    } else {
+        println!(
+            "Merged {} database(s) into {}",
+            args.inputs.len(),
+            args.output.display()
+        );
+        println!("Entries: {}", merged.len());
+        println!(
+            "Added: {}  duplicates: {}  conflicts: {}",
+            summary.added, summary.duplicates, summary.conflicts
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn signatures_verify(db: Option<&Path>, json_output: bool) -> Result<ExitCode> {
+    let source = db.map_or_else(
+        || BUILTIN_DB_LABEL.to_string(),
+        |path| path.display().to_string(),
+    );
+    let result = match db {
+        Some(path) => SignatureDatabase::load(path),
+        None => SignatureDatabase::builtin(),
+    };
+
+    match result {
+        Ok(database) => {
+            if json_output {
+                print_json(&json!({
+                    "valid": true,
+                    "source": source,
+                    "format_version": database.format_version(),
+                    "signatures": database.len(),
+                }))?;
+            } else {
+                println!(
+                    "valid: {source} ({} signatures, format {})",
+                    database.len(),
+                    database.format_version()
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(error) => {
+            if json_output {
+                print_json(&json!({
+                    "valid": false,
+                    "source": source,
+                    "error": error.to_string(),
+                }))?;
+            } else {
+                eprintln!("invalid: {source}: {error}");
+            }
+            Ok(ExitCode::from(2))
+        }
+    }
+}
+
+fn signatures_stats(db: Option<&Path>, json_output: bool) -> Result<ExitCode> {
+    let (database, source) = match db {
+        Some(path) => (SignatureDatabase::load(path)?, path.display().to_string()),
+        None => (SignatureDatabase::builtin()?, BUILTIN_DB_LABEL.to_string()),
+    };
+    let stats = database.stats();
+
+    if json_output {
+        print_json(&json!({
+            "source": source,
+            "format_version": database.format_version(),
+            "entries": stats.entries,
+            "by_severity": stats.by_severity,
+            "by_classification": stats.by_classification,
+            "by_source": stats.by_source,
+            "by_license": stats.by_license,
+            "without_source": stats.without_source,
+            "without_license": stats.without_license,
+        }))?;
+    } else {
+        println!("Signature database statistics");
+        println!("Source: {source}");
+        println!("Format version: {}", database.format_version());
+        println!("Entries: {}", stats.entries);
+        print_group("By severity", &stats.by_severity);
+        print_group("By classification", &stats.by_classification);
+        print_group("By source", &stats.by_source);
+        print_group("By license", &stats.by_license);
+        if stats.without_source > 0 || stats.without_license > 0 {
+            println!(
+                "Missing provenance: source {} entries, license {} entries",
+                stats.without_source, stats.without_license
+            );
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn print_group(title: &str, counts: &BTreeMap<String, usize>) {
+    if counts.is_empty() {
+        return;
+    }
+    println!("{title}:");
+    for (key, count) in counts {
+        println!("  {key} {count}");
+    }
+}
+
+fn sha256_file(path: &Path) -> Result<(u64, [u8; 32])> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        total += read as u64;
+    }
+    let mut digest = [0u8; 32];
+    digest.copy_from_slice(&hasher.finalize());
+    Ok((total, digest))
 }
 
 fn status(json_output: bool) -> Result<ExitCode> {

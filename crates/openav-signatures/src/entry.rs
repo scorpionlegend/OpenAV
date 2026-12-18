@@ -13,4 +13,36 @@ pub struct SignatureEntry {
     pub severity: Severity,
     /// Category of the finding.
     pub classification: ThreatClassification,
+    /// Where the indicator came from, when recorded.
+    pub source: Option<String>,
+    /// License the indicator was contributed under, when recorded.
+    pub license: Option<String>,
+}
+
+impl SignatureEntry {
+    /// Creates an entry without provenance.
+    #[must_use]
+    pub fn new(
+        sha256: [u8; 32],
+        threat_name: impl Into<String>,
+        severity: Severity,
+        classification: ThreatClassification,
+    ) -> Self {
+        Self {
+            sha256,
+            threat_name: threat_name.into(),
+            severity,
+            classification,
+            source: None,
+            license: None,
+        }
+    }
+
+    /// Attaches source and license provenance.
+    #[must_use]
+    pub fn with_provenance(mut self, source: Option<String>, license: Option<String>) -> Self {
+        self.source = source;
+        self.license = license;
+        self
+    }
 }

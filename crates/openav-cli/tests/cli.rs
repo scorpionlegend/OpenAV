@@ -234,9 +234,134 @@ fn invalid_signature_database_exits_two() {
 #[test]
 fn signatures_info_reports_database_metadata() {
     let value = json(&run(["signatures", "info", "--json"]));
-    assert_eq!(value["format_version"], 1);
+    assert_eq!(value["format_version"], 2);
     assert_eq!(value["algorithm"], "sha256");
     assert!(value["signatures"].as_u64().unwrap() >= 1);
+}
+
+#[test]
+fn signatures_add_stats_and_verify() {
+    let dir = TempDir::new("sigdb-add");
+    let file = dir.write("sample.bin", b"sample content for the database");
+    let database = dir.path().join("local.sigdb");
+    let database_arg = database.to_str().unwrap();
+
+    let added = run([
+        "signatures",
+        "add",
+        file.to_str().unwrap(),
+        "--db",
+        database_arg,
+        "--name",
+        "Test.Added",
+        "--source",
+        "unit-test",
+        "--license",
+        "mit",
+        "--json",
+    ]);
+    assert!(added.status.success(), "stderr: {}", stderr(&added));
+    let value = json(&added);
+    assert_eq!(value["added"], true);
+    assert_eq!(value["threat_name"], "Test.Added");
+    assert_eq!(value["sha256"].as_str().unwrap().len(), 64);
+
+    let again = json(&run([
+        "signatures",
+        "add",
+        file.to_str().unwrap(),
+        "--db",
+        database_arg,
+        "--name",
+        "Test.Added",
+        "--source",
+        "unit-test",
+        "--license",
+        "mit",
+        "--json",
+    ]));
+    assert_eq!(again["added"], false);
+
+    let stats = json(&run([
+        "signatures",
+        "stats",
+        "--db",
+        database_arg,
+        "--json",
+    ]));
+    assert_eq!(stats["entries"], 1);
+    assert_eq!(stats["by_source"]["unit-test"], 1);
+    assert_eq!(stats["by_license"]["mit"], 1);
+
+    let verified = run(["signatures", "verify", "--db", database_arg]);
+    assert!(verified.status.success(), "stderr: {}", stderr(&verified));
+    assert!(stdout(&verified).contains("valid"));
+}
+
+#[test]
+fn signatures_verify_reports_invalid_database() {
+    let dir = TempDir::new("sigdb-invalid");
+    let database = dir.write("bad.sigdb", b"openav-sigdb 9\n");
+    let output = run([
+        "signatures",
+        "verify",
+        "--db",
+        database.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    let value = json(&output);
+    assert_eq!(value["valid"], false);
+    assert!(value["error"].as_str().unwrap().contains("unsupported"));
+}
+
+#[test]
+fn signatures_merge_resolves_conflicts_by_policy() {
+    let dir = TempDir::new("sigdb-merge");
+    let file = dir.write("sample.bin", b"merge content");
+    let database_a = dir.path().join("a.sigdb");
+    let database_b = dir.path().join("b.sigdb");
+    for (database, name) in [(&database_a, "Name.A"), (&database_b, "Name.B")] {
+        let output = run([
+            "signatures",
+            "add",
+            file.to_str().unwrap(),
+            "--db",
+            database.to_str().unwrap(),
+            "--name",
+            name,
+        ]);
+        assert!(output.status.success(), "stderr: {}", stderr(&output));
+    }
+
+    let merged = dir.path().join("merged.sigdb");
+    let conflict = run([
+        "signatures",
+        "merge",
+        database_a.to_str().unwrap(),
+        database_b.to_str().unwrap(),
+        "--output",
+        merged.to_str().unwrap(),
+    ]);
+    assert_eq!(conflict.status.code(), Some(2));
+    assert!(!merged.exists());
+
+    let output = run([
+        "signatures",
+        "merge",
+        database_a.to_str().unwrap(),
+        database_b.to_str().unwrap(),
+        "--output",
+        merged.to_str().unwrap(),
+        "--on-conflict",
+        "first",
+        "--json",
+    ]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let value = json(&output);
+    assert_eq!(value["entries"], 1);
+    assert_eq!(value["conflicts"], 1);
+    assert_eq!(value["inputs"][0]["added"], 1);
 }
 
 #[test]

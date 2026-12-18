@@ -92,8 +92,9 @@ Detectors must be side-effect free and must never execute scanned files.
 Database entries are accepted under the MIT license, the same terms as the
 engine. Only submit data you have the right to license that way: your own
 analysis, or material whose terms permit unrestricted redistribution. Include
-the source of the indicator in the pull request. GPL databases, vendor
-definitions, and research-only feeds cannot be merged. See
+the source of the indicator in the pull request (the `source` and `license`
+fields of a v2 entry). GPL databases, vendor definitions, and research-only
+feeds cannot be merged. See
 [docs/signatures.md](docs/signatures.md#licensing).
 
 ## Security issues

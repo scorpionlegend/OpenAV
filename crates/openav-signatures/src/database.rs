@@ -6,16 +6,21 @@
 //! ignored. The first directive must declare the format version:
 //!
 //! ```text
-//! openav-sigdb 1
+//! openav-sigdb 2
 //! name OpenAV Builtin Signatures
 //! updated 2026-12-18
-//! sha256 <64 hex chars> <severity> <classification> <threat name>
+//! sha256 <64 hex chars> <severity> <classification> <source> <license> <threat name>
 //! ```
+//!
+//! Version 1 databases omit the `<source>` and `<license>` fields and remain
+//! readable; newly written databases always use version 2 so provenance is
+//! recorded for every entry.
 //!
 //! `severity` is one of `informational`, `low`, `medium`, `high`, `critical`.
 //! `classification` is one of `malware`, `suspicious`,
-//! `potentially-unwanted`, `test-file`. The threat name is the remainder of
-//! the line.
+//! `potentially-unwanted`, `test-file`. `source` and `license` are printable
+//! ASCII tokens of at most 64 bytes. The threat name is the remainder of the
+//! line.
 //!
 //! Databases are untrusted input: parsing enforces size, line length, entry
 //! count, digest format, and duplicate limits before an entry is accepted.
@@ -28,8 +33,11 @@ use openav_core::{OpenAvError, Result, Severity, ThreatClassification};
 
 use crate::entry::SignatureEntry;
 
-/// Version of the text format understood by this crate.
-pub const FORMAT_VERSION: u32 = 1;
+/// Latest version of the text format understood by this crate.
+pub const FORMAT_VERSION: u32 = 2;
+
+/// Oldest format version still accepted when loading.
+pub const MIN_FORMAT_VERSION: u32 = 1;
 
 /// Largest database file accepted from disk.
 pub const MAX_DATABASE_BYTES: u64 = 64 * 1024 * 1024;
@@ -40,6 +48,7 @@ pub const MAX_SIGNATURES: usize = 1_000_000;
 const MAX_LINE_LENGTH: usize = 4096;
 const MAX_THREAT_NAME_LENGTH: usize = 256;
 const MAX_METADATA_LENGTH: usize = 256;
+const MAX_PROVENANCE_LENGTH: usize = 64;
 
 const BUILTIN_DB: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -135,11 +144,12 @@ impl SignatureDatabase {
                     if tokens.next().is_some() {
                         return Err(line_error(line_number, "unexpected trailing tokens"));
                     }
-                    if version != FORMAT_VERSION {
+                    if !(MIN_FORMAT_VERSION..=FORMAT_VERSION).contains(&version) {
                         return Err(line_error(
                             line_number,
                             format!(
-                                "unsupported format version {version} (supported: {FORMAT_VERSION})"
+                                "unsupported format version {version} \
+                                 (supported: {MIN_FORMAT_VERSION}..={FORMAT_VERSION})"
                             ),
                         ));
                     }
@@ -187,6 +197,22 @@ impl SignatureDatabase {
                                 format!("unknown classification '{classification_token}'"),
                             )
                         })?;
+
+                    let version = format_version.unwrap_or(MIN_FORMAT_VERSION);
+                    let (source, license) = if version >= 2 {
+                        let source = tokens
+                            .next()
+                            .ok_or_else(|| line_error(line_number, "missing provenance source"))?;
+                        validate_provenance(source, "source", line_number)?;
+                        let license = tokens
+                            .next()
+                            .ok_or_else(|| line_error(line_number, "missing provenance license"))?;
+                        validate_provenance(license, "license", line_number)?;
+                        (Some(source.to_string()), Some(license.to_string()))
+                    } else {
+                        (None, None)
+                    };
+
                     let threat_name = tokens.collect::<Vec<_>>().join(" ");
                     if threat_name.is_empty() {
                         return Err(line_error(line_number, "missing threat name"));
@@ -214,6 +240,8 @@ impl SignatureDatabase {
                         threat_name,
                         severity,
                         classification,
+                        source,
+                        license,
                     };
                     if entries.insert(sha256, entry).is_some() {
                         return Err(line_error(
@@ -277,6 +305,102 @@ impl SignatureDatabase {
     pub fn format_version(&self) -> u32 {
         self.format_version
     }
+
+    /// Iterates over entries in unspecified order.
+    pub fn entries(&self) -> impl Iterator<Item = &SignatureEntry> {
+        self.entries.values()
+    }
+
+    /// Serializes the database using the latest text format (version 2).
+    #[must_use]
+    pub fn to_sigdb(&self) -> String {
+        let mut out = String::new();
+        out.push_str(&format!("openav-sigdb {FORMAT_VERSION}\n\n"));
+        out.push_str("name ");
+        out.push_str(&self.name);
+        out.push('\n');
+        if let Some(updated) = &self.updated {
+            out.push_str("updated ");
+            out.push_str(updated);
+            out.push('\n');
+        }
+        out.push('\n');
+
+        let mut entries: Vec<&SignatureEntry> = self.entries.values().collect();
+        entries.sort_by_key(|entry| entry.sha256);
+        for entry in entries {
+            out.push_str("sha256 ");
+            out.push_str(&openav_core::hex::encode(&entry.sha256));
+            out.push(' ');
+            out.push_str(entry.severity.as_str());
+            out.push(' ');
+            out.push_str(entry.classification.as_str());
+            out.push(' ');
+            out.push_str(entry.source.as_deref().unwrap_or("unknown"));
+            out.push(' ');
+            out.push_str(entry.license.as_deref().unwrap_or("unknown"));
+            out.push(' ');
+            out.push_str(&entry.threat_name);
+            out.push('\n');
+        }
+        out
+    }
+
+    /// Saves the database atomically, replacing `path` when it exists.
+    ///
+    /// The generated text is re-parsed before writing, so an invalid database
+    /// can never be persisted.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database exceeds limits, fails validation,
+    /// or cannot be written.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        if self.entries.len() > MAX_SIGNATURES {
+            return Err(OpenAvError::signature_db(format!(
+                "database exceeds {MAX_SIGNATURES} signatures"
+            )));
+        }
+        let text = self.to_sigdb();
+        if text.len() as u64 > MAX_DATABASE_BYTES {
+            return Err(OpenAvError::signature_db(format!(
+                "database exceeds {MAX_DATABASE_BYTES} bytes"
+            )));
+        }
+        // Fail closed: never write something we could not read back.
+        Self::parse(&text)?;
+
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        let temp = path.with_extension("sigdb.tmp");
+        fs::write(&temp, text)?;
+        if let Err(error) = fs::rename(&temp, path) {
+            if path.exists() {
+                fs::remove_file(path)?;
+                fs::rename(&temp, path)?;
+            } else {
+                return Err(error.into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Builds a database from already-validated parts.
+    pub(crate) fn from_entries(
+        name: Option<String>,
+        updated: Option<String>,
+        entries: HashMap<[u8; 32], SignatureEntry>,
+    ) -> Self {
+        Self {
+            format_version: FORMAT_VERSION,
+            name: name.unwrap_or_else(|| "unnamed signature database".to_string()),
+            updated,
+            entries,
+        }
+    }
 }
 
 fn require_header(format_version: Option<u32>, line_number: usize) -> Result<()> {
@@ -303,6 +427,22 @@ fn validate_metadata(value: &str, label: &str, line_number: usize) -> Result<()>
         return Err(line_error(
             line_number,
             format!("{label} contains control characters"),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_provenance(value: &str, label: &str, line_number: usize) -> Result<()> {
+    if value.is_empty() || value.len() > MAX_PROVENANCE_LENGTH {
+        return Err(line_error(
+            line_number,
+            format!("{label} must be 1..={MAX_PROVENANCE_LENGTH} bytes"),
+        ));
+    }
+    if !value.chars().all(|character| character.is_ascii_graphic()) {
+        return Err(line_error(
+            line_number,
+            format!("{label} must be printable ASCII without whitespace"),
         ));
     }
     Ok(())
@@ -397,5 +537,96 @@ sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa high mal
         );
         let error = SignatureDatabase::parse(&text).unwrap_err();
         assert!(error.to_string().contains("threat name"));
+    }
+
+    #[test]
+    fn parses_v2_with_provenance() {
+        let text = format!(
+            "openav-sigdb 2\nname V2\nsha256 {0} high malware unit-test mit Test.Threat\n",
+            "ab".repeat(32)
+        );
+        let database = SignatureDatabase::parse(&text).unwrap();
+        assert_eq!(database.format_version(), 2);
+        let entry = database.entries().next().unwrap();
+        assert_eq!(entry.source.as_deref(), Some("unit-test"));
+        assert_eq!(entry.license.as_deref(), Some("mit"));
+    }
+
+    #[test]
+    fn v1_databases_remain_readable_without_provenance() {
+        let database = SignatureDatabase::parse(VALID).unwrap();
+        assert_eq!(database.format_version(), 1);
+        assert!(
+            database
+                .entries()
+                .all(|entry| entry.source.is_none() && entry.license.is_none())
+        );
+    }
+
+    #[test]
+    fn v2_requires_provenance_fields() {
+        let text = format!(
+            "openav-sigdb 2\nsha256 {} high malware Name\n",
+            "ab".repeat(32)
+        );
+        let error = SignatureDatabase::parse(&text).unwrap_err();
+        assert!(error.to_string().contains("provenance"));
+    }
+
+    #[test]
+    fn rejects_oversized_provenance() {
+        let source = "a".repeat(65);
+        let text = format!(
+            "openav-sigdb 2\nsha256 {} high malware {source} mit Name\n",
+            "ab".repeat(32)
+        );
+        assert!(SignatureDatabase::parse(&text).is_err());
+    }
+
+    #[test]
+    fn round_trips_through_writer() {
+        let database = SignatureDatabase::parse(VALID).unwrap();
+        let written = database.to_sigdb();
+        assert!(written.starts_with("openav-sigdb 2\n"));
+        let reparsed = SignatureDatabase::parse(&written).unwrap();
+        assert_eq!(reparsed.len(), database.len());
+        for entry in database.entries() {
+            let reparsed_entry = reparsed.lookup(&entry.sha256).unwrap();
+            assert_eq!(reparsed_entry.threat_name, entry.threat_name);
+            assert_eq!(reparsed_entry.severity, entry.severity);
+            assert_eq!(reparsed_entry.classification, entry.classification);
+        }
+    }
+
+    #[test]
+    fn saves_and_loads_atomically() {
+        let path = temp_path("save");
+        let database = SignatureDatabase::parse(VALID).unwrap();
+        database.save(&path).unwrap();
+        let loaded = SignatureDatabase::load(&path).unwrap();
+        assert_eq!(loaded.len(), database.len());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn save_refuses_to_write_an_invalid_database() {
+        use std::collections::HashMap;
+
+        let path = temp_path("invalid-save");
+        let database =
+            SignatureDatabase::from_entries(Some("bad\nname".to_string()), None, HashMap::new());
+        assert!(database.save(&path).is_err());
+        assert!(!path.exists());
+    }
+
+    fn temp_path(label: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "openav-sigdb-{label}-{}-{unique}.sigdb",
+            std::process::id()
+        ))
     }
 }

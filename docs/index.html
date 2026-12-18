@@ -967,6 +967,9 @@ section:first-of-type { border-top: 0; }
               <tr><td><code>... <span class="flag">--quarantine</span></code></td><td>Move detections into the quarantine vault.</td></tr>
               <tr><td><code>openav quarantine list | info | restore | remove</code></td><td>Manage quarantined files (restore verifies integrity).</td></tr>
               <tr><td><code>openav history list | false-positive</code></td><td>Review or annotate threat history.</td></tr>
+              <tr><td><code>openav signatures info | stats | verify</code></td><td>Inspect, summarize, or validate a database.</td></tr>
+              <tr><td><code>openav signatures add &lt;file&gt; --db &lt;path&gt; --name ...</code></td><td>Record a hash with source and license provenance.</td></tr>
+              <tr><td><code>openav signatures merge &lt;db...&gt; --output &lt;path&gt;</code></td><td>Combine databases with an explicit conflict policy.</td></tr>
               <tr><td><code>openav watch &lt;path&gt; [--recursive]</code></td><td>Scan files as they change on disk.</td></tr>
               <tr><td><code>openav update check | apply | status | rollback</code></td><td>Verify and install signed signature updates.</td></tr>
               <tr><td><code>openav signatures info</code></td><td>Inspect the loaded signature database.</td></tr>
@@ -1073,17 +1076,17 @@ section:first-of-type { border-top: 0; }
           <div class="sigdb-head">
             <span>rules/signatures/openav.sigdb</span>
             <span class="spacer"></span>
-            <span>format 1</span>
+            <span>format 2</span>
           </div>
           <pre><span class="comment"># OpenAV builtin signature database</span>
-<span class="key">openav-sigdb</span> <span class="value">1</span>
+<span class="key">openav-sigdb</span> <span class="value">2</span>
 
 <span class="key">name</span> <span class="value">OpenAV Builtin Signatures</span>
 <span class="key">updated</span> <span class="value">2026-12-18</span>
 
-<span class="comment"># sha256 &lt;digest&gt; &lt;severity&gt; &lt;classification&gt; &lt;name&gt;</span>
+<span class="comment"># sha256 &lt;digest&gt; &lt;severity&gt; &lt;classification&gt; &lt;source&gt; &lt;license&gt; &lt;name&gt;</span>
 <span class="key">sha256</span> <span class="hash">275a021bbfb6489e54d471899f7db9d1663
-       3fc695ec2fe2a2c4538aabf651fd0f</span> <span class="value">medium test-file EICAR-Test-File</span></pre>
+       3fc695ec2fe2a2c4538aabf651fd0f</span> <span class="value">medium test-file internal mit EICAR-Test-File</span></pre>
         </div>
 
         <div>
