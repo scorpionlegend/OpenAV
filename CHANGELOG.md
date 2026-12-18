@@ -4,11 +4,11 @@ All notable changes to OpenAV are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [0.1.0] - 2026-12-18
+## [Unreleased]
 
-First development-preview release. OpenAV is **not** production antivirus:
-on-access protection, behavioral enforcement, and a hosted update service are
-not implemented.
+Development preview. OpenAV is **not** production antivirus: on-access
+protection, behavioral enforcement, and a hosted update service are not
+implemented.
 
 ### Added
 
