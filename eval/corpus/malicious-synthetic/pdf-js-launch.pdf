@@ -1,0 +1,6 @@
+%PDF-1.7
+1 0 obj << /OpenAction << /S /JavaScript /JS (app.alert(1)) >> >>
+2 0 obj << /Launch /F (calc.exe) >>
+3 0 obj << /EmbeddedFile >> >>
+trailer << /Root 1 0 R >>
+%%EOF

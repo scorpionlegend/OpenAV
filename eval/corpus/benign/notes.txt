@@ -1,0 +1,5 @@
+Release notes
+
+- Scanning is read-only and never executes files.
+- Reports are deterministic when the thread count is fixed.
+- See docs/ for the architecture and security model.

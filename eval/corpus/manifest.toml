@@ -1,0 +1,60 @@
+# Evaluation corpus manifest.
+#
+# Each [[sample]] entry describes one fixture:
+#   path        - file on disk, relative to corpus/
+#   generate    - alternative to path: materialized at run time (see README)
+#   label       - "benign" (must not be detected) or "malicious" (should be)
+#   category    - coarse grouping for per-category reporting
+#   description - what the sample exercises
+#   provenance  - origin and license
+
+version = 1
+
+[[sample]]
+path = "benign/notes.txt"
+label = "benign"
+category = "text"
+description = "Plain documentation text with no suspicious characteristics."
+provenance = "authored for OpenAV; MIT"
+
+[[sample]]
+path = "benign/config.json"
+label = "benign"
+category = "data"
+description = "Small JSON configuration file."
+provenance = "authored for OpenAV; MIT"
+
+[[sample]]
+path = "benign/clean-script.sh"
+label = "benign"
+category = "script"
+description = "Ordinary shell script without risky APIs or obfuscation."
+provenance = "authored for OpenAV; MIT"
+
+[[sample]]
+path = "malicious-synthetic/pdf-js-launch.pdf"
+label = "malicious"
+category = "document"
+description = "Synthetic PDF header containing /JavaScript, /OpenAction and /Launch keywords; not a functional document."
+provenance = "authored for OpenAV; MIT"
+
+[[sample]]
+path = "malicious-synthetic/script-download-execute.ps1"
+label = "malicious"
+category = "script"
+description = "Plain-text PowerShell snippet combining download and dynamic execution; never executed."
+provenance = "authored for OpenAV; MIT"
+
+[[sample]]
+path = "malicious-synthetic/ole-macro-marker.bin"
+label = "malicious"
+category = "document"
+description = "OLE compound-file magic followed by VBA macro, embedded-object and encryption markers; exercises the combined Office indicators."
+provenance = "authored for OpenAV; MIT"
+
+[[sample]]
+generate = "eicar"
+label = "malicious"
+category = "test-file"
+description = "Standard EICAR test string, materialized at run time because host antivirus may remove it from disk. Harmless by definition."
+provenance = "EICAR standard test file"

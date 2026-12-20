@@ -1,0 +1,6 @@
+{
+  "data_dir": "./data",
+  "max_file_size": 10485760,
+  "threads": 0,
+  "exclude": ["*.tmp", "node_modules/*"]
+}
