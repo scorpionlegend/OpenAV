@@ -10,7 +10,7 @@
 //! the gzip stream).
 
 use std::fs::File;
-use std::io::Read;
+use std::io::{Cursor, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -47,6 +47,16 @@ impl ArchiveScanOutcome {
             cancelled: false,
         }
     }
+
+    /// Folds a nested archive's outcome into this one.
+    fn merge(&mut self, other: Self) {
+        self.entries_scanned += other.entries_scanned;
+        self.entries_skipped += other.entries_skipped;
+        self.bytes_scanned += other.bytes_scanned;
+        self.detections.extend(other.detections);
+        self.errors.extend(other.errors);
+        self.cancelled |= other.cancelled;
+    }
 }
 
 /// Scans a supported archive, or returns `None` when the header is not one.
@@ -60,12 +70,21 @@ pub(crate) fn scan(
     reporter: &mut dyn ProgressReporter,
     deadline: Option<Instant>,
 ) -> Option<ArchiveScanOutcome> {
+    // Digests of the archives currently being expanded, outermost first.
+    // Nested expansion refuses a digest already on this chain.
+    let mut chain: Vec<[u8; 32]> = Vec::new();
     if is_zip(header) {
-        Some(scan_zip(path, config, detectors, reporter, deadline))
+        Some(scan_zip(
+            path, config, detectors, reporter, deadline, &mut chain,
+        ))
     } else if is_tar(header) {
-        Some(scan_tar(path, config, detectors, reporter, deadline))
+        Some(scan_tar(
+            path, config, detectors, reporter, deadline, &mut chain,
+        ))
     } else if is_gzip(header) {
-        Some(scan_gzip(path, config, detectors, reporter, deadline))
+        Some(scan_gzip(
+            path, config, detectors, reporter, deadline, &mut chain,
+        ))
     } else {
         None
     }
@@ -115,16 +134,32 @@ fn scan_zip(
     detectors: &[&dyn Detector],
     reporter: &mut dyn ProgressReporter,
     deadline: Option<Instant>,
+    chain: &mut Vec<[u8; 32]>,
 ) -> ArchiveScanOutcome {
-    let mut outcome = ArchiveScanOutcome::new();
     let file = match File::open(path) {
         Ok(file) => file,
         Err(error) => {
+            let mut outcome = ArchiveScanOutcome::new();
             record_error(path, error.to_string(), &mut outcome, reporter);
             return outcome;
         }
     };
-    let mut archive = match ZipArchive::new(file) {
+    scan_zip_reader(file, path, config, detectors, reporter, deadline, 0, chain)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_zip_reader<R: Read + Seek>(
+    reader: R,
+    path: &Path,
+    config: &ScanConfig,
+    detectors: &[&dyn Detector],
+    reporter: &mut dyn ProgressReporter,
+    deadline: Option<Instant>,
+    depth: usize,
+    chain: &mut Vec<[u8; 32]>,
+) -> ArchiveScanOutcome {
+    let mut outcome = ArchiveScanOutcome::new();
+    let mut archive = match ZipArchive::new(reader) {
         Ok(archive) => archive,
         Err(error) => {
             record_error(
@@ -215,9 +250,13 @@ fn scan_zip(
             &member_path,
             config.max_archive_entry_size,
             header_limit(config),
+            config,
+            depth,
+            chain,
             detectors,
             &mut outcome,
             reporter,
+            deadline,
         ) {
             total_uncompressed = total_uncompressed.saturating_add(scanned);
         }
@@ -232,6 +271,7 @@ fn scan_tar(
     detectors: &[&dyn Detector],
     reporter: &mut dyn ProgressReporter,
     deadline: Option<Instant>,
+    chain: &mut Vec<[u8; 32]>,
 ) -> ArchiveScanOutcome {
     let mut outcome = ArchiveScanOutcome::new();
     let file = match File::open(path) {
@@ -250,6 +290,8 @@ fn scan_tar(
         &mut outcome,
         reporter,
         deadline,
+        0,
+        chain,
     );
     outcome
 }
@@ -260,16 +302,43 @@ fn scan_gzip(
     detectors: &[&dyn Detector],
     reporter: &mut dyn ProgressReporter,
     deadline: Option<Instant>,
+    chain: &mut Vec<[u8; 32]>,
 ) -> ArchiveScanOutcome {
-    let mut outcome = ArchiveScanOutcome::new();
     let file = match File::open(path) {
         Ok(file) => file,
         Err(error) => {
+            let mut outcome = ArchiveScanOutcome::new();
             record_error(path, error.to_string(), &mut outcome, reporter);
             return outcome;
         }
     };
     let compressed_size = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);
+    scan_gzip_reader(
+        file,
+        compressed_size,
+        path,
+        config,
+        detectors,
+        reporter,
+        deadline,
+        0,
+        chain,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_gzip_reader<R: Read>(
+    reader: R,
+    compressed_size: u64,
+    path: &Path,
+    config: &ScanConfig,
+    detectors: &[&dyn Detector],
+    reporter: &mut dyn ProgressReporter,
+    deadline: Option<Instant>,
+    depth: usize,
+    chain: &mut Vec<[u8; 32]>,
+) -> ArchiveScanOutcome {
+    let mut outcome = ArchiveScanOutcome::new();
     let ratio_limit = config
         .max_archive_compression_ratio
         .saturating_mul(compressed_size.max(1));
@@ -277,7 +346,7 @@ fn scan_gzip(
     if looks_like_tar_gz(path) {
         let total_limit = config.max_archive_total_size.min(ratio_limit);
         scan_tar_reader(
-            GzDecoder::new(file),
+            GzDecoder::new(reader),
             path,
             config,
             total_limit,
@@ -285,19 +354,25 @@ fn scan_gzip(
             &mut outcome,
             reporter,
             deadline,
+            depth,
+            chain,
         );
     } else {
         let member_path = virtual_path(path, Path::new("decompressed"));
         let max_bytes = config.max_archive_entry_size.min(ratio_limit);
-        let mut decoder = GzDecoder::new(file);
+        let mut decoder = GzDecoder::new(reader);
         scan_member(
             &mut decoder,
             &member_path,
             max_bytes,
             header_limit(config),
+            config,
+            depth,
+            chain,
             detectors,
             &mut outcome,
             reporter,
+            deadline,
         );
     }
 
@@ -316,6 +391,8 @@ fn scan_tar_reader<R: Read>(
     outcome: &mut ArchiveScanOutcome,
     reporter: &mut dyn ProgressReporter,
     deadline: Option<Instant>,
+    depth: usize,
+    chain: &mut Vec<[u8; 32]>,
 ) {
     let mut archive = TarArchive::new(reader);
     let entries = match archive.entries() {
@@ -391,9 +468,13 @@ fn scan_tar_reader<R: Read>(
             &member_path,
             remaining,
             header_limit(config),
+            config,
+            depth,
+            chain,
             detectors,
             outcome,
             reporter,
+            deadline,
         ) {
             total_uncompressed = total_uncompressed.saturating_add(scanned);
         }
@@ -404,19 +485,33 @@ fn scan_tar_reader<R: Read>(
 ///
 /// Returns the number of bytes scanned, or `None` when the member was skipped
 /// or failed.
+#[allow(clippy::too_many_arguments)]
 fn scan_member<R: Read>(
     reader: &mut R,
     member_path: &Path,
     max_bytes: u64,
     header_limit: usize,
+    config: &ScanConfig,
+    depth: usize,
+    chain: &mut Vec<[u8; 32]>,
     detectors: &[&dyn Detector],
     outcome: &mut ArchiveScanOutcome,
     reporter: &mut dyn ProgressReporter,
+    deadline: Option<Instant>,
 ) -> Option<u64> {
     let mut hasher = Sha256::new();
     let mut header = Vec::with_capacity(header_limit.min(READ_BUFFER_SIZE));
     let mut buffer = vec![0u8; READ_BUFFER_SIZE];
     let mut total = 0u64;
+
+    // Keep the member bytes only when nested expansion is allowed and the
+    // member fits the per-file memory budget. Anything larger is dropped.
+    let collect_cap = if depth < config.max_archive_depth {
+        Some(config.file_budget.max_memory_bytes.min(max_bytes))
+    } else {
+        None
+    };
+    let mut collected: Option<Vec<u8>> = collect_cap.map(|_| Vec::new());
 
     loop {
         match reader.read(&mut buffer) {
@@ -438,6 +533,14 @@ fn scan_member<R: Read>(
                     let available = header_limit - header.len();
                     let take = available.min(read);
                     header.extend_from_slice(&buffer[..take]);
+                }
+                if let Some(data) = collected.as_mut() {
+                    let cap = collect_cap.unwrap_or(0);
+                    if data.len() as u64 + read as u64 > cap {
+                        collected = None;
+                    } else {
+                        data.extend_from_slice(&buffer[..read]);
+                    }
                 }
             }
             Err(error) => {
@@ -476,7 +579,111 @@ fn scan_member<R: Read>(
     outcome.entries_scanned += 1;
     outcome.bytes_scanned += total;
     reporter.on_file_scanned(member_path, total);
+
+    if let Some(data) = collected {
+        expand_nested(
+            data,
+            member_path,
+            config,
+            depth,
+            chain,
+            detectors,
+            outcome,
+            reporter,
+            deadline,
+        );
+    }
+
     Some(total)
+}
+
+/// Expands a nested archive member in memory, within the depth limit and
+/// refusing any archive already on the current expansion chain (cycle
+/// protection).
+#[allow(clippy::too_many_arguments)]
+fn expand_nested(
+    data: Vec<u8>,
+    member_path: &Path,
+    config: &ScanConfig,
+    depth: usize,
+    chain: &mut Vec<[u8; 32]>,
+    detectors: &[&dyn Detector],
+    outcome: &mut ArchiveScanOutcome,
+    reporter: &mut dyn ProgressReporter,
+    deadline: Option<Instant>,
+) {
+    if budget_expired(deadline) {
+        record_error(
+            member_path,
+            "per-file time budget exceeded",
+            outcome,
+            reporter,
+        );
+        return;
+    }
+
+    let kind = if is_zip(&data) {
+        "zip"
+    } else if is_tar(&data) {
+        "tar"
+    } else if is_gzip(&data) {
+        "gzip"
+    } else {
+        return;
+    };
+
+    let digest: [u8; 32] = Sha256::digest(&data).into();
+    if chain.contains(&digest) {
+        outcome.entries_skipped += 1;
+        reporter.on_file_skipped(member_path, "nested archive cycle detected");
+        return;
+    }
+
+    chain.push(digest);
+    let inner = match kind {
+        "zip" => scan_zip_reader(
+            Cursor::new(data),
+            member_path,
+            config,
+            detectors,
+            reporter,
+            deadline,
+            depth + 1,
+            chain,
+        ),
+        "tar" => {
+            let mut inner = ArchiveScanOutcome::new();
+            scan_tar_reader(
+                Cursor::new(data),
+                member_path,
+                config,
+                config.max_archive_total_size,
+                detectors,
+                &mut inner,
+                reporter,
+                deadline,
+                depth + 1,
+                chain,
+            );
+            inner
+        }
+        _ => {
+            let compressed_size = data.len() as u64;
+            scan_gzip_reader(
+                Cursor::new(data),
+                compressed_size,
+                member_path,
+                config,
+                detectors,
+                reporter,
+                deadline,
+                depth + 1,
+                chain,
+            )
+        }
+    };
+    chain.pop();
+    outcome.merge(inner);
 }
 
 fn looks_like_tar_gz(path: &Path) -> bool {

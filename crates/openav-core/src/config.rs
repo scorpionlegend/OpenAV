@@ -60,6 +60,9 @@ pub struct ScanConfig {
     pub max_archive_total_size: u64,
     /// Maximum uncompressed-to-compressed ratio accepted for one member.
     pub max_archive_compression_ratio: u64,
+    /// Maximum archive nesting depth expanded during a scan; zero disables
+    /// nested expansion. Cycles are always rejected regardless of depth.
+    pub max_archive_depth: usize,
     /// Worker threads for directory scans; zero selects the available
     /// parallelism. The scanner clamps this to a safe range.
     pub worker_threads: usize,
@@ -81,6 +84,7 @@ impl Default for ScanConfig {
             max_archive_entry_size: 64 * 1024 * 1024,
             max_archive_total_size: 256 * 1024 * 1024,
             max_archive_compression_ratio: 1000,
+            max_archive_depth: 2,
             worker_threads: 0,
             file_budget: FileBudget::default(),
         }

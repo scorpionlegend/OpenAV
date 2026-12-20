@@ -1203,6 +1203,60 @@ mod tests {
     }
 
     #[test]
+    fn nested_archives_are_inspected() {
+        let dir = TempDir::new("archive-nested");
+        let inner = dir.path().join("inner.zip");
+        write_zip(&inner, &[("deep.bin", b"MALWARE nested payload")]);
+        let inner_bytes = fs::read(&inner).unwrap();
+        let outer = dir.path().join("outer.zip");
+        write_zip(&outer, &[("inner.zip", &inner_bytes)]);
+
+        let detector = MarkerDetector::default();
+        let mut scanner = Scanner::new(ScanConfig::default()).unwrap();
+        scanner.add_detector(&detector);
+        let report = scanner.scan_file(&outer, &mut NoopReporter).unwrap();
+
+        // The outer member and the nested member are both scanned.
+        assert_eq!(report.archive_entries_scanned, 2);
+        assert!(
+            report.detections.iter().any(|detection| detection
+                .location
+                .as_deref()
+                .is_some_and(|location| location.contains("deep.bin"))),
+            "expected the nested member to be inspected, got {:?}",
+            report.detections
+        );
+    }
+
+    #[test]
+    fn nested_archive_depth_limit_is_enforced() {
+        let dir = TempDir::new("archive-depth");
+        let inner = dir.path().join("inner.zip");
+        write_zip(&inner, &[("deep.bin", b"MALWARE nested payload")]);
+        let inner_bytes = fs::read(&inner).unwrap();
+        let outer = dir.path().join("outer.zip");
+        write_zip(&outer, &[("inner.zip", &inner_bytes)]);
+
+        let detector = MarkerDetector::default();
+        let mut scanner = Scanner::new(ScanConfig {
+            max_archive_depth: 0,
+            ..ScanConfig::default()
+        })
+        .unwrap();
+        scanner.add_detector(&detector);
+        let report = scanner.scan_file(&outer, &mut NoopReporter).unwrap();
+
+        // Only the outer member is visited; the nested archive is not expanded.
+        assert_eq!(report.archive_entries_scanned, 1);
+        assert!(report.detections.iter().all(|detection| {
+            !detection
+                .location
+                .as_deref()
+                .is_some_and(|location| location.contains("deep.bin"))
+        }),);
+    }
+
+    #[test]
     fn archive_entry_size_limit_is_enforced() {
         let dir = TempDir::new("archive-size");
         let archive = dir.path().join("sample.zip");
