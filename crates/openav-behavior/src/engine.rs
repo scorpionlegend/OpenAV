@@ -1,4 +1,4 @@
-//! Scoring engine for behavioral observations.
+#! Scoring engine for behavioral observations.
 
 use openav_core::{Confidence, Detection, DetectorKind, Severity, ThreatClassification};
 
@@ -22,7 +22,69 @@ pub struct MatchedBehaviorRule {
     pub weight: u32,
 }
 
-/// Outcome of evaluating rules against one process.
+/// Outcome of evaluating rules against one process, with enforcement logic.
+#[derive(Debug, Clone)]
+pub enum BehaviorOutcome {
+    /// Suspicious behavior detected, advisory only (no automatic action).
+    Suspicious(BehaviorResult),
+    /// Behavior exceeds threshold, enforcement action taken.
+    Blocked(BlockAction),
+    /// Behavior evaluated, explicitly allowed.
+    Allowed(BehaviorResult),
+}
+
+/// Action taken when behavioral threshold is exceeded.
+#[derive(Debug, Clone)]
+pub enum BlockAction {
+    /// File/process quarantined.
+    Quarantined,
+    /// Process execution blocked.
+    BlockExecution,
+    /// User alert shown (no automatic action).
+    Alerted(String),
+}
+
+/// How the behavioral engine should act on findings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BehaviorEnforcementMode {
+    /// Advisory only: findings reported, no automatic action.
+    Advisory,
+    /// Enforced: automatic actions taken based on thresholds.
+    Enforced,
+    /// Prompt user: findings reported, user must explicitly act.
+    Prompt,
+}
+
+/// Configuration for behavioral engine operation.
+#[derive(Debug, Clone)]
+pub struct BehaviorConfig {
+    /// Enforcement mode: Advisory | Enforced | Prompt.
+    pub mode: BehaviorEnforcementMode,
+    /// Score threshold for enforcement (0.0 - 1.0).
+    pub enforcement_threshold: f32,
+    /// Whether to auto-quarantine on detection.
+    pub auto_quarantine: bool,
+    /// Whether to show user prompts.
+    pub show_prompts: bool,
+    /// Behavior rules for enforcement mode.
+    pub rules: Vec<BehaviorRule>,
+}
+
+impl Default for BehaviorConfig {
+    /// Advisory mode, no automatic action. Enforcement must be opted into
+    /// explicitly.
+    fn default() -> Self {
+        Self {
+            mode: BehaviorEnforcementMode::Advisory,
+            enforcement_threshold: 0.7,
+            auto_quarantine: false,
+            show_prompts: false,
+            rules: crate::rules::default_rules(),
+        }
+    }
+}
+
+/// Result of evaluating rules against one process.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BehaviorResult {
     /// Total score, capped at [`MAX_SCORE`].
@@ -105,6 +167,26 @@ impl BehaviorEngine {
         Self::new(default_rules(), DEFAULT_THRESHOLD)
     }
 
+    /// Creates an engine with enforcement config.
+    pub fn with_enforcement_config(config: BehaviorConfig) -> Result<Self, String> {
+        if config.enforcement_threshold < 0.0 || config.enforcement_threshold > 1.0 {
+            return Err(format!(
+                "enforcement threshold must be between 0.0 and 1.0, got {}",
+                config.enforcement_threshold
+            ));
+        }
+        if config.mode == BehaviorEnforcementMode::Advisory && config.auto_quarantine {
+            return Err("advisory mode cannot have auto_quarantine".to_string());
+        }
+        if config.rules.is_empty() && config.mode != BehaviorEnforcementMode::Advisory {
+            return Err("at least one rule is required for enforcement mode".to_string());
+        }
+        Ok(Self::new(
+            config.rules.clone(),
+            config.enforcement_threshold as u32,
+        ))
+    }
+
     /// Rules in evaluation order.
     #[must_use]
     pub fn rules(&self) -> &[BehaviorRule] {
@@ -137,6 +219,44 @@ impl BehaviorEngine {
             threshold: self.threshold,
             matched_rules,
         }
+    }
+
+    /// Evaluates every rule against `observation` with enforcement logic.
+    #[must_use]
+    pub fn evaluate_with_enforcement(
+        &self,
+        observation: &ProcessObservation,
+        config: &BehaviorConfig,
+    ) -> BehaviorOutcome {
+        let result = self.evaluate(observation);
+        let score_f = result.score as f32 / MAX_SCORE as f32;
+
+        match config.mode {
+            BehaviorEnforcementMode::Advisory => BehaviorOutcome::Suspicious(result),
+            BehaviorEnforcementMode::Enforced => {
+                if score_f >= config.enforcement_threshold {
+                    BehaviorOutcome::Blocked(BlockAction::Quarantined)
+                } else {
+                    BehaviorOutcome::Allowed(result)
+                }
+            }
+            BehaviorEnforcementMode::Prompt => {
+                if score_f >= config.enforcement_threshold {
+                    BehaviorOutcome::Blocked(BlockAction::Alerted(
+                        "Behavioral threshold exceeded - prompt user".to_string(),
+                    ))
+                } else {
+                    BehaviorOutcome::Allowed(result)
+                }
+            }
+        }
+    }
+
+    /// Check if a score exceeds the enforcement threshold.
+    #[must_use]
+    pub fn exceeds_threshold(&self, score: u32, config: &BehaviorConfig) -> bool {
+        let score_f = score as f32 / MAX_SCORE as f32;
+        score_f >= config.enforcement_threshold
     }
 
     /// Returns a suspicious-process detection when the score crosses the
@@ -177,7 +297,9 @@ mod tests {
 
     use openav_core::{DetectorKind, Severity, ThreatClassification};
 
-    use super::{BehaviorEngine, MAX_SCORE};
+    use super::{
+        BehaviorConfig, BehaviorEnforcementMode, BehaviorEngine, BehaviorOutcome, MAX_SCORE,
+    };
     use crate::process::ProcessObservation;
 
     fn observation(name: &str, executable: &str, command_line: &str) -> ProcessObservation {
@@ -188,14 +310,6 @@ mod tests {
             executable: Some(PathBuf::from(executable)),
             command_line: Some(command_line.to_string()),
         }
-    }
-
-    fn powershell_from_temp() -> ProcessObservation {
-        observation(
-            "powershell.exe",
-            r"C:\Users\Alice\AppData\Local\Temp\stage\powershell.exe",
-            "powershell.exe -NoP -W Hidden -ExecutionPolicy Bypass -EncodedCommand SQBFAFgA",
-        )
     }
 
     #[test]
@@ -229,7 +343,11 @@ mod tests {
     #[test]
     fn encoded_powershell_from_temp_triggers() {
         let engine = BehaviorEngine::default();
-        let process = powershell_from_temp();
+        let process = observation(
+            "powershell.exe",
+            r"C:\Users\Alice\AppData\Local\Temp\stage\powershell.exe",
+            "powershell.exe -NoP -W Hidden -ExecutionPolicy Bypass -EncodedCommand SQBFAFgA",
+        );
         let result = engine.evaluate(&process);
         assert_eq!(result.score, 30 + 35 + 25);
         assert!(result.triggered());
@@ -279,5 +397,169 @@ mod tests {
         );
         assert!(engine.evaluate(&process).triggered());
         assert!(engine.detection(&process).is_some());
+    }
+
+    #[test]
+    fn advisory_is_the_default_mode() {
+        let config = BehaviorConfig::default();
+        assert_eq!(config.mode, BehaviorEnforcementMode::Advisory);
+        assert!(!config.auto_quarantine);
+        assert!(!config.show_prompts);
+    }
+
+    #[test]
+    fn default_config_never_blocks() {
+        let engine = BehaviorEngine::default();
+        // A process that would be blocked in enforced mode.
+        let process = observation(
+            "powershell.exe",
+            r"C:\Users\Alice\AppData\Local\Temp\powershell.exe",
+            "powershell.exe -enc AAAA",
+        );
+        let outcome = engine.evaluate_with_enforcement(&process, &BehaviorConfig::default());
+        assert!(
+            matches!(
+                outcome,
+                BehaviorOutcome::Suspicious(_) | BehaviorOutcome::Allowed(_)
+            ),
+            "default configuration must stay advisory, got {outcome:?}"
+        );
+    }
+
+    #[test]
+    fn behavior_outcome_suspicious() {
+        let engine = BehaviorEngine::default();
+        let process = observation(
+            "installer.exe",
+            r"C:\Users\Alice\AppData\Local\Temp\installer.exe",
+            "installer.exe /quiet",
+        );
+        let config = BehaviorConfig {
+            mode: BehaviorEnforcementMode::Advisory,
+            enforcement_threshold: 0.7,
+            auto_quarantine: false,
+            show_prompts: false,
+            rules: crate::rules::default_rules(),
+        };
+        let outcome = engine.evaluate_with_enforcement(&process, &config);
+        match outcome {
+            BehaviorOutcome::Suspicious(result) => {
+                assert_eq!(result.score, 30);
+            }
+            _ => panic!("Expected Suspicious outcome"),
+        }
+    }
+
+    #[test]
+    fn behavior_outcome_allowed() {
+        let engine = BehaviorEngine::default();
+        let process = observation(
+            "cargo.exe",
+            r"C:\Users\Alice\.cargo\bin\cargo.exe",
+            "cargo test",
+        );
+        let config = BehaviorConfig {
+            mode: BehaviorEnforcementMode::Enforced,
+            enforcement_threshold: 0.9, // high threshold, won't be exceeded by clean process
+            auto_quarantine: false,
+            show_prompts: false,
+            rules: crate::rules::default_rules(),
+        };
+        let outcome = engine.evaluate_with_enforcement(&process, &config);
+        match outcome {
+            BehaviorOutcome::Allowed(result) => {
+                assert_eq!(result.score, 0);
+            }
+            _ => panic!("Expected Allowed outcome"),
+        }
+    }
+
+    #[test]
+    fn behavior_outcome_blocked() {
+        let engine = BehaviorEngine::default();
+        let process = observation(
+            "powershell.exe",
+            r"C:\Users\Alice\AppData\Local\Temp\stage\powershell.exe",
+            "powershell.exe -NoP -W Hidden -ExecutionPolicy Bypass -EncodedCommand SQBFAFgA",
+        );
+        let config = BehaviorConfig {
+            mode: BehaviorEnforcementMode::Enforced,
+            enforcement_threshold: 0.3, // low threshold, will be exceeded
+            auto_quarantine: false,
+            show_prompts: false,
+            rules: crate::rules::default_rules(),
+        };
+        let outcome = engine.evaluate_with_enforcement(&process, &config);
+        match outcome {
+            BehaviorOutcome::Blocked(_) => {
+                // Blocked action taken
+            }
+            _ => panic!("Expected Blocked outcome"),
+        }
+    }
+
+    #[test]
+    fn exceeds_threshold_true() {
+        let engine = BehaviorEngine::default();
+        let config = BehaviorConfig {
+            mode: BehaviorEnforcementMode::Advisory,
+            enforcement_threshold: 0.3,
+            auto_quarantine: false,
+            show_prompts: false,
+            rules: crate::rules::default_rules(),
+        };
+        assert!(engine.exceeds_threshold(80, &config));
+    }
+
+    #[test]
+    fn exceeds_threshold_false() {
+        let engine = BehaviorEngine::default();
+        let config = BehaviorConfig {
+            mode: BehaviorEnforcementMode::Advisory,
+            enforcement_threshold: 0.9,
+            auto_quarantine: false,
+            show_prompts: false,
+            rules: crate::rules::default_rules(),
+        };
+        assert!(!engine.exceeds_threshold(30, &config));
+    }
+
+    #[test]
+    fn behavior_config_invalid_threshold() {
+        let config = BehaviorConfig {
+            mode: BehaviorEnforcementMode::Advisory,
+            enforcement_threshold: 1.5, // > 1.0
+            auto_quarantine: false,
+            show_prompts: false,
+            rules: crate::rules::default_rules(),
+        };
+        let result = BehaviorEngine::with_enforcement_config(config);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn behavior_config_empty_rules_enforced() {
+        let config = BehaviorConfig {
+            mode: BehaviorEnforcementMode::Enforced,
+            enforcement_threshold: 0.3,
+            auto_quarantine: false,
+            show_prompts: false,
+            rules: Vec::new(),
+        };
+        let result = BehaviorEngine::with_enforcement_config(config);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn behavior_config_inconsistent_thresholds() {
+        let config = BehaviorConfig {
+            mode: BehaviorEnforcementMode::Advisory,
+            enforcement_threshold: 0.0,
+            auto_quarantine: true, // inconsistent with advisory mode
+            show_prompts: false,
+            rules: crate::rules::default_rules(),
+        };
+        let result = BehaviorEngine::with_enforcement_config(config);
+        assert!(result.is_err());
     }
 }
