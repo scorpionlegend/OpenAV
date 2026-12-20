@@ -11,8 +11,12 @@
 
 pub mod detector;
 pub mod engine;
+pub mod model;
 pub mod rules;
 
 pub use detector::HeuristicDetector;
 pub use engine::{DEFAULT_THRESHOLD, HeuristicEngine, HeuristicResult, MAX_SCORE, MatchedRule};
+pub use model::{
+    FEATURE_COUNT, FEATURE_SCHEMA, FeatureSpec, FeatureVector, LogisticModel, Model, ModelDetector,
+};
 pub use rules::{HeuristicRule, RuleCondition, default_rules};

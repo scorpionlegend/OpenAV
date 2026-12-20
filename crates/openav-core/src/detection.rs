@@ -19,6 +19,8 @@ pub enum DetectorKind {
     Analyzer,
     /// Runtime behavioral monitoring.
     Behavior,
+    /// Machine-learning model scoring.
+    Model,
 }
 
 impl DetectorKind {
@@ -30,6 +32,7 @@ impl DetectorKind {
             Self::Heuristic => "heuristic",
             Self::Analyzer => "analyzer",
             Self::Behavior => "behavior",
+            Self::Model => "model",
         }
     }
 }
