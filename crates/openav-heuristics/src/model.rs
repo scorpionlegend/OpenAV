@@ -456,12 +456,17 @@ impl<M: Model> Detector for ModelDetector<M> {
     fn inspect(&self, input: &FileScanInput<'_>) -> Vec<Detection> {
         let analysis = analyze_with_path(input.header, input.size, input.path);
         let features = FeatureVector::from_analysis(&analysis);
-        let score = self.model.score(&features);
-        // A broken model degrades to "no findings", never to an error.
-        if !score.is_finite() || score < self.threshold {
+        // A misbehaving model must never abort a scan: a panic is caught and
+        // an invalid score (NaN, infinite, or outside 0.0..=1.0) is ignored,
+        // so both degrade to "no findings".
+        let score =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.model.score(&features)));
+        let Ok(score) = score else {
+            return Vec::new();
+        };
+        if !(0.0..=1.0).contains(&score) || score < self.threshold {
             return Vec::new();
         }
-        let score = score.clamp(0.0, 1.0);
         let severity = if score >= 0.9 {
             Severity::High
         } else if score >= 0.7 {
@@ -569,6 +574,39 @@ mod tests {
         let detector = ModelDetector::new(Broken, 0.5);
         let detections = detector.inspect(&input("anything.bin", b"data"));
         assert!(detections.is_empty());
+    }
+
+    #[test]
+    fn out_of_range_score_yields_no_detections() {
+        #[derive(Debug)]
+        struct OutOfRange;
+        impl Model for OutOfRange {
+            fn name(&self) -> &str {
+                "out-of-range"
+            }
+            fn score(&self, _features: &FeatureVector) -> f32 {
+                2.5
+            }
+        }
+        let detector = ModelDetector::new(OutOfRange, 0.5);
+        assert!(detector.inspect(&input("anything.bin", b"data")).is_empty());
+    }
+
+    #[test]
+    fn panicking_model_yields_no_detections_and_does_not_unwind() {
+        #[derive(Debug)]
+        struct Panicking;
+        impl Model for Panicking {
+            fn name(&self) -> &str {
+                "panicking"
+            }
+            fn score(&self, _features: &FeatureVector) -> f32 {
+                panic!("model exploded")
+            }
+        }
+        let detector = ModelDetector::new(Panicking, 0.5);
+        // The panic is caught inside inspect: this call returns normally.
+        assert!(detector.inspect(&input("anything.bin", b"data")).is_empty());
     }
 
     #[cfg(feature = "reference-model")]
