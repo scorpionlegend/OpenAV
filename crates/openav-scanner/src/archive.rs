@@ -12,6 +12,7 @@
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use flate2::read::GzDecoder;
 use openav_core::{Detection, Detector, FileScanInput, ScanConfig, ScanError};
@@ -49,22 +50,46 @@ impl ArchiveScanOutcome {
 }
 
 /// Scans a supported archive, or returns `None` when the header is not one.
+///
+/// `deadline` is the per-file time budget; work stops once it passes.
 pub(crate) fn scan(
     path: &Path,
     header: &[u8],
     config: &ScanConfig,
     detectors: &[&dyn Detector],
     reporter: &mut dyn ProgressReporter,
+    deadline: Option<Instant>,
 ) -> Option<ArchiveScanOutcome> {
     if is_zip(header) {
-        Some(scan_zip(path, config, detectors, reporter))
+        Some(scan_zip(path, config, detectors, reporter, deadline))
     } else if is_tar(header) {
-        Some(scan_tar(path, config, detectors, reporter))
+        Some(scan_tar(path, config, detectors, reporter, deadline))
     } else if is_gzip(header) {
-        Some(scan_gzip(path, config, detectors, reporter))
+        Some(scan_gzip(path, config, detectors, reporter, deadline))
     } else {
         None
     }
+}
+
+/// Returns `true` when the per-file deadline has passed.
+fn budget_expired(deadline: Option<Instant>) -> bool {
+    deadline.is_some_and(|deadline| Instant::now() >= deadline)
+}
+
+/// Effective header limit: the configured header size capped by the per-file
+/// memory budget.
+fn header_limit(config: &ScanConfig) -> usize {
+    config
+        .header_size_limit
+        .min(config.file_budget.max_memory_bytes.min(usize::MAX as u64) as usize)
+}
+
+/// Effective member cap for one file: the archive limit capped by the
+/// per-file member budget.
+fn member_cap(config: &ScanConfig) -> usize {
+    config
+        .max_archive_entries
+        .min(config.file_budget.max_archive_members)
 }
 
 /// Returns `true` when the header starts like a ZIP archive.
@@ -89,6 +114,7 @@ fn scan_zip(
     config: &ScanConfig,
     detectors: &[&dyn Detector],
     reporter: &mut dyn ProgressReporter,
+    deadline: Option<Instant>,
 ) -> ArchiveScanOutcome {
     let mut outcome = ArchiveScanOutcome::new();
     let file = match File::open(path) {
@@ -112,7 +138,7 @@ fn scan_zip(
     };
 
     let declared = archive.len();
-    let limit = config.max_archive_entries;
+    let limit = member_cap(config);
     if declared > limit {
         outcome.entries_skipped += (declared - limit) as u64;
         reporter.on_file_skipped(path, "archive member limit reached");
@@ -122,6 +148,15 @@ fn scan_zip(
     for index in 0..declared.min(limit) {
         if reporter.is_cancelled() {
             outcome.cancelled = true;
+            break;
+        }
+        if budget_expired(deadline) {
+            record_error(
+                path,
+                "per-file time budget exceeded",
+                &mut outcome,
+                reporter,
+            );
             break;
         }
 
@@ -179,7 +214,7 @@ fn scan_zip(
             &mut entry,
             &member_path,
             config.max_archive_entry_size,
-            config.header_size_limit,
+            header_limit(config),
             detectors,
             &mut outcome,
             reporter,
@@ -196,6 +231,7 @@ fn scan_tar(
     config: &ScanConfig,
     detectors: &[&dyn Detector],
     reporter: &mut dyn ProgressReporter,
+    deadline: Option<Instant>,
 ) -> ArchiveScanOutcome {
     let mut outcome = ArchiveScanOutcome::new();
     let file = match File::open(path) {
@@ -213,6 +249,7 @@ fn scan_tar(
         detectors,
         &mut outcome,
         reporter,
+        deadline,
     );
     outcome
 }
@@ -222,6 +259,7 @@ fn scan_gzip(
     config: &ScanConfig,
     detectors: &[&dyn Detector],
     reporter: &mut dyn ProgressReporter,
+    deadline: Option<Instant>,
 ) -> ArchiveScanOutcome {
     let mut outcome = ArchiveScanOutcome::new();
     let file = match File::open(path) {
@@ -246,6 +284,7 @@ fn scan_gzip(
             detectors,
             &mut outcome,
             reporter,
+            deadline,
         );
     } else {
         let member_path = virtual_path(path, Path::new("decompressed"));
@@ -255,7 +294,7 @@ fn scan_gzip(
             &mut decoder,
             &member_path,
             max_bytes,
-            config.header_size_limit,
+            header_limit(config),
             detectors,
             &mut outcome,
             reporter,
@@ -265,6 +304,9 @@ fn scan_gzip(
     outcome
 }
 
+// Every parameter is distinct streaming state; bundling them would obscure
+// the data flow of the parser.
+#[allow(clippy::too_many_arguments)]
 fn scan_tar_reader<R: Read>(
     reader: R,
     archive_path: &Path,
@@ -273,6 +315,7 @@ fn scan_tar_reader<R: Read>(
     detectors: &[&dyn Detector],
     outcome: &mut ArchiveScanOutcome,
     reporter: &mut dyn ProgressReporter,
+    deadline: Option<Instant>,
 ) {
     let mut archive = TarArchive::new(reader);
     let entries = match archive.entries() {
@@ -294,7 +337,16 @@ fn scan_tar_reader<R: Read>(
             outcome.cancelled = true;
             break;
         }
-        if index >= config.max_archive_entries {
+        if budget_expired(deadline) {
+            record_error(
+                archive_path,
+                "per-file time budget exceeded",
+                outcome,
+                reporter,
+            );
+            break;
+        }
+        if index >= member_cap(config) {
             outcome.entries_skipped += 1;
             reporter.on_file_skipped(archive_path, "archive member limit reached");
             break;
@@ -338,7 +390,7 @@ fn scan_tar_reader<R: Read>(
             &mut entry,
             &member_path,
             remaining,
-            config.header_size_limit,
+            header_limit(config),
             detectors,
             outcome,
             reporter,

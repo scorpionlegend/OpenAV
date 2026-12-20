@@ -12,7 +12,7 @@ pub mod hex;
 pub mod report;
 pub mod threat;
 
-pub use config::ScanConfig;
+pub use config::{FileBudget, ScanConfig};
 pub use detection::{Detection, Detector, DetectorKind, FileScanInput};
 pub use error::{OpenAvError, Result};
 pub use report::{ScanError, ScanReport};

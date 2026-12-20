@@ -356,13 +356,33 @@ impl<'a> Scanner<'a> {
             return outcome;
         }
 
-        match hash_file(path, self.config.header_size_limit, &*reporter) {
+        // Per-file budgets: the deadline bounds CPU work (wall-clock is the
+        // portable proxy) and the memory budget caps the header buffer.
+        let deadline = self
+            .config
+            .file_budget
+            .max_time
+            .map(|budget| std::time::Instant::now() + budget);
+        let header_limit = self
+            .config
+            .header_size_limit
+            .min(self.config.file_budget.max_memory_bytes as usize);
+
+        match hash_file(path, header_limit, &*reporter) {
             Ok((bytes_read, sha256, header)) => {
                 outcome.files_scanned = 1;
                 outcome.bytes_scanned = bytes_read;
 
                 if self.allowlist.contains(&sha256) {
                     outcome.files_allowed = 1;
+                    return outcome;
+                }
+
+                if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+                    outcome.errors.push(ScanError::new(
+                        path.display().to_string(),
+                        "per-file time budget exceeded",
+                    ));
                     return outcome;
                 }
 
@@ -384,9 +404,14 @@ impl<'a> Scanner<'a> {
 
                 if self.config.scan_archives {
                     let mut noop = NoopReporter;
-                    if let Some(archive_outcome) =
-                        archive::scan(path, &header, &self.config, &self.detectors, &mut noop)
-                    {
+                    if let Some(archive_outcome) = archive::scan(
+                        path,
+                        &header,
+                        &self.config,
+                        &self.detectors,
+                        &mut noop,
+                        deadline,
+                    ) {
                         outcome.archive_entries_scanned = archive_outcome.entries_scanned;
                         outcome.archive_entries_skipped = archive_outcome.entries_skipped;
                         outcome.bytes_scanned += archive_outcome.bytes_scanned;
@@ -1215,6 +1240,92 @@ mod tests {
 
         assert_eq!(report.archive_entries_scanned, 1);
         assert_eq!(report.archive_entries_skipped, 2);
+    }
+
+    #[test]
+    fn per_file_time_budget_stops_scanning() {
+        let dir = TempDir::new("time-budget");
+        let file = dir.path().join("sample.bin");
+        fs::write(&file, b"hello").unwrap();
+
+        let scanner = Scanner::new(ScanConfig {
+            file_budget: openav_core::FileBudget {
+                max_time: Some(std::time::Duration::ZERO),
+                ..openav_core::FileBudget::default()
+            },
+            ..ScanConfig::default()
+        })
+        .unwrap();
+        let report = scanner.scan_file(&file, &mut NoopReporter).unwrap();
+
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|error| error.message.contains("per-file time budget exceeded")),
+            "expected a time-budget error, got {:?}",
+            report.errors
+        );
+    }
+
+    #[test]
+    fn archive_member_budget_is_enforced() {
+        let dir = TempDir::new("member-budget");
+        let archive = dir.path().join("sample.zip");
+        write_zip(&archive, &[("a.bin", b"aaaa"), ("b.bin", b"bbbb")]);
+
+        let scanner = Scanner::new(ScanConfig {
+            file_budget: openav_core::FileBudget {
+                max_archive_members: 1,
+                ..openav_core::FileBudget::default()
+            },
+            ..ScanConfig::default()
+        })
+        .unwrap();
+        let report = scanner.scan_file(&archive, &mut NoopReporter).unwrap();
+
+        assert_eq!(report.archive_entries_scanned, 1);
+    }
+
+    #[test]
+    fn memory_budget_caps_the_header_passed_to_detectors() {
+        let dir = TempDir::new("memory-budget");
+        let archive = dir.path().join("sample.zip");
+        write_zip(&archive, &[("m.bin", b"MALWARE padded content")]);
+        let detector = MarkerDetector::default();
+
+        // Default budget: the marker is inside the member header and detected.
+        let mut scanner = Scanner::new(ScanConfig::default()).unwrap();
+        scanner.add_detector(&detector);
+        let report = scanner.scan_file(&archive, &mut NoopReporter).unwrap();
+        assert!(
+            report.detections.iter().any(|detection| detection
+                .location
+                .as_deref()
+                .is_some_and(|location| location.contains("m.bin"))),
+            "expected a detection on the archive member, got {:?}",
+            report.detections
+        );
+
+        // 4-byte memory budget: the header is truncated before the marker.
+        let mut scanner = Scanner::new(ScanConfig {
+            file_budget: openav_core::FileBudget {
+                max_memory_bytes: 4,
+                ..openav_core::FileBudget::default()
+            },
+            ..ScanConfig::default()
+        })
+        .unwrap();
+        scanner.add_detector(&detector);
+        let report = scanner.scan_file(&archive, &mut NoopReporter).unwrap();
+        assert_eq!(report.archive_entries_scanned, 1);
+        assert!(
+            report.detections.iter().all(|detection| !detection
+                .location
+                .as_deref()
+                .is_some_and(|location| location.contains("m.bin"))),
+            "member header must be truncated before the marker"
+        );
     }
 
     #[test]

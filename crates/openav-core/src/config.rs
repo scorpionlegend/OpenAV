@@ -1,5 +1,7 @@
 //! Scan configuration.
 
+use std::time::Duration;
+
 use crate::error::{OpenAvError, Result};
 
 /// Default number of bytes passed to detectors as a file header.
@@ -7,6 +9,31 @@ pub const DEFAULT_HEADER_SIZE_LIMIT: usize = 1024 * 1024;
 
 /// Default maximum directory nesting when walking the filesystem.
 pub const DEFAULT_MAX_DEPTH: usize = 64;
+
+/// Per-file resource budgets.
+///
+/// The time budget is wall-clock time, the portable proxy for CPU time:
+/// `std` exposes no CPU clock, so work stops when the deadline passes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileBudget {
+    /// Wall-clock time allowed per file; `None` means no limit.
+    pub max_time: Option<Duration>,
+    /// Maximum bytes buffered in memory for one file (header and archive
+    /// member buffers are capped to this).
+    pub max_memory_bytes: u64,
+    /// Maximum archive members visited per file, summed across archives.
+    pub max_archive_members: usize,
+}
+
+impl Default for FileBudget {
+    fn default() -> Self {
+        Self {
+            max_time: None,
+            max_memory_bytes: 80 * 1024 * 1024,
+            max_archive_members: 10_000,
+        }
+    }
+}
 
 /// Settings that control how a scan runs.
 #[derive(Debug, Clone)]
@@ -36,6 +63,8 @@ pub struct ScanConfig {
     /// Worker threads for directory scans; zero selects the available
     /// parallelism. The scanner clamps this to a safe range.
     pub worker_threads: usize,
+    /// Per-file CPU-time, memory, and archive-member budgets.
+    pub file_budget: FileBudget,
 }
 
 impl Default for ScanConfig {
@@ -53,6 +82,7 @@ impl Default for ScanConfig {
             max_archive_total_size: 256 * 1024 * 1024,
             max_archive_compression_ratio: 1000,
             worker_threads: 0,
+            file_budget: FileBudget::default(),
         }
     }
 }
@@ -95,6 +125,16 @@ impl ScanConfig {
         if self.max_archive_compression_ratio == 0 {
             return Err(OpenAvError::config(
                 "max_archive_compression_ratio must be greater than zero",
+            ));
+        }
+        if self.file_budget.max_memory_bytes == 0 {
+            return Err(OpenAvError::config(
+                "file_budget.max_memory_bytes must be greater than zero",
+            ));
+        }
+        if self.file_budget.max_archive_members == 0 {
+            return Err(OpenAvError::config(
+                "file_budget.max_archive_members must be greater than zero",
             ));
         }
         Ok(())
