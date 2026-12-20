@@ -307,6 +307,7 @@ See [docs/security.md](docs/security.md) for the full threat model.
 - [Configuration](docs/configuration.md)
 - [Update channel](docs/updates.md)
 - [Testing](docs/testing.md)
+- [Phase 9 plan](docs/phase9.md)
 - [Contributing](CONTRIBUTING.md)
 
 ## License
