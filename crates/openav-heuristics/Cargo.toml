@@ -7,6 +7,13 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[features]
+default = []
+# Adds the tiny reproducible logistic regression used in tests and examples.
+# The default build contains no model and no inference dependency; real
+# backends must add their own feature (and dependency) here.
+reference-model = []
+
 [dependencies]
 openav-core = { workspace = true }
 openav-analyzer = { workspace = true }
