@@ -765,6 +765,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "openav-eval"
+version = "0.1.0"
+dependencies = [
+ "openav-analyzer",
+ "openav-core",
+ "openav-heuristics",
+ "openav-signatures",
+ "serde",
+ "serde_json",
+ "sha2",
+ "toml",
+]
+
+[[package]]
 name = "openav-heuristics"
 version = "0.1.0"
 dependencies = [
