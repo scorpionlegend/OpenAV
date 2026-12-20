@@ -76,6 +76,32 @@ SHA-256 is
 `275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f`, which is
 the built-in database entry.
 
+## False-positive checks and performance baseline
+
+Scan known-benign corpora and confirm the report contains zero detections:
+
+```sh
+openav scan directory crates -r --json          # source tree
+openav scan directory <corpus> -r --json         # random binary data
+openav scan directory target/release --json     # real executables (PE/ELF/Mach-O)
+```
+
+Last recorded baseline (Windows, release build, 1,210-file / 109.8 MB corpus):
+
+| Configuration | Throughput |
+| --- | --- |
+| 1 thread, heuristics on | 74.5 MB/s |
+| All cores, heuristics on | 152.6 MB/s |
+| All cores, no heuristics | 163.6 MB/s |
+
+Zero false positives were observed across 1,295 benign files (79 source
+files, 1,210 random-data files, 6 release binaries). Both the heuristic and
+behavioral engines use a 50/100 threshold; keep it unless a reproducible
+false positive or miss justifies a change.
+
+Note: on hosts with an active third-party antivirus, the EICAR file may be
+removed before OpenAV can scan it. The signature unit test covers that path.
+
 ## Test fixtures
 
 - Synthetic signature databases in temporary directories.

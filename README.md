@@ -123,6 +123,102 @@ openav scan file eicar.com
 Your host antivirus may quarantine the file as soon as it is written; that is
 expected and is why the automated tests use synthetic fixtures instead.
 
+## Tutorials
+
+Hands-on walkthroughs for common workflows. All commands are real; replace
+paths with your own.
+
+### Tutorial 1 - Scan a download folder and triage results
+
+```sh
+# Recursive scan with machine-readable output, skipping temp files
+openav scan directory ./downloads --recursive --exclude "*.tmp" --json > report.json
+
+# Human-readable pass over the same folder
+openav scan directory ./downloads --recursive --verbose
+```
+
+Read the exit code to decide what to do next: `0` means nothing was found,
+`1` means at least one detection (the report lists each one with an
+explanation), `2` means the scan itself failed or was cancelled. Use `--threads`
+to control parallelism (`0` = all cores) and `--max-file-size` to skip huge
+files.
+
+### Tutorial 2 - Quarantine a detection and restore it later
+
+```sh
+# Scan and move detections into the quarantine vault
+openav scan file ./downloads/tool.exe --quarantine
+
+# Inspect what is in the vault
+openav quarantine list
+openav quarantine info <id>
+
+# Restore a file you decided is safe (refuses to overwrite an existing path)
+openav quarantine restore <id> --output ./downloads/tool.exe
+
+# Or permanently remove it
+openav quarantine remove <id>
+```
+
+Quarantine also records every action in the threat history:
+
+```sh
+openav history list
+```
+
+### Tutorial 3 - Handle a false positive
+
+```sh
+# Mark the recorded finding as a false positive (keeps an audit trail)
+openav history false-positive <id> --note "vendor installer, reviewed"
+
+# Trust the file's digest so future scans skip it
+openav allowlist add ./downloads/tool.exe --note "vendor installer"
+openav allowlist list
+
+# Undo the trust later if needed
+openav allowlist remove <digest>
+```
+
+### Tutorial 4 - Watch a folder in real time
+
+```sh
+# Scan files as they are created or modified
+openav watch ./downloads --recursive
+```
+
+`openav watch` reacts to filesystem events; it is monitoring, not on-access
+blocking. For process activity instead, run:
+
+```sh
+openav monitor
+```
+
+### Tutorial 5 - Inspect a suspicious file safely
+
+```sh
+# Structure, indicators, and entropy without executing anything
+openav analyze file ./downloads/suspicious.ps1
+openav analyze file ./downloads/installer.exe --json
+```
+
+`analyze` is read-only: it never runs the file and only reads a bounded
+header.
+
+### Tutorial 6 - Keep signatures up to date
+
+```sh
+openav update check      # verify the signed manifest and compare versions
+openav update apply      # verify and install
+openav update status     # show the installed state
+openav update rollback   # restore the previous database
+```
+
+Updates are Ed25519-signed and verified before installation; a bad
+signature or digest aborts the install. Trusting a signing key is a manual
+step (see [docs/updates.md](docs/updates.md)).
+
 ## Roadmap
 
 Phases 1-6 are complete; Phase 7 is in progress. The
