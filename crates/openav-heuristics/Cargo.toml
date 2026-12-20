@@ -12,11 +12,13 @@ default = []
 # Adds the tiny reproducible logistic regression used in tests and examples.
 # The default build contains no model and no inference dependency; real
 # backends must add their own feature (and dependency) here.
-reference-model = []
+reference-model = ["dep:serde", "dep:serde_json"]
 
 [dependencies]
 openav-core = { workspace = true }
 openav-analyzer = { workspace = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 
 [lints]
 workspace = true

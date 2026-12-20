@@ -16,7 +16,7 @@ pub mod rules;
 
 pub use detector::HeuristicDetector;
 pub use engine::{DEFAULT_THRESHOLD, HeuristicEngine, HeuristicResult, MAX_SCORE, MatchedRule};
-#[cfg(feature = "reference-model")]
-pub use model::LogisticModel;
 pub use model::{FEATURE_COUNT, FEATURE_SCHEMA, FeatureSpec, FeatureVector, Model, ModelDetector};
+#[cfg(feature = "reference-model")]
+pub use model::{LogisticModel, LogisticModelFile};
 pub use rules::{HeuristicRule, RuleCondition, default_rules};

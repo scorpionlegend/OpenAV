@@ -770,6 +770,8 @@ version = "0.1.0"
 dependencies = [
  "openav-analyzer",
  "openav-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -779,6 +781,20 @@ dependencies = [
  "openav-core",
  "serde",
  "toml",
+]
+
+[[package]]
+name = "openav-protection"
+version = "0.1.0"
+dependencies = [
+ "notify",
+ "openav-behavior",
+ "openav-core",
+ "openav-threats",
+ "openav-watch",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
