@@ -13,9 +13,11 @@
 pub mod engine;
 pub mod process;
 pub mod rules;
+pub mod timeline;
 
 pub use engine::{
     BehaviorEngine, BehaviorResult, DEFAULT_THRESHOLD, MAX_SCORE, MatchedBehaviorRule,
 };
 pub use process::{ProcessMonitor, ProcessObservation};
 pub use rules::{BehaviorCondition, BehaviorRule, default_rules};
+pub use timeline::{TimelineEngine, TimelineMatch, TimelineRule, default_timeline_rules};

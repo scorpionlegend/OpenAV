@@ -110,16 +110,23 @@ impl ProcessTimeline {
         }
     }
 
-    /// Appends an event, evicting the oldest entry when full.
+    /// Appends an event with the current elapsed timestamp, evicting the
+    /// oldest entry when full.
     pub fn record(&mut self, event: ProcessEvent) {
+        let at_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.record_at(at_ms, event);
+    }
+
+    /// Appends an event with an explicit timestamp, evicting the oldest entry
+    /// when full.
+    ///
+    /// Useful for replaying recorded timelines and for deterministic tests.
+    pub fn record_at(&mut self, at_ms: u64, event: ProcessEvent) {
         if self.entries.len() == self.capacity {
             self.entries.pop_front();
             self.dropped += 1;
         }
-        self.entries.push_back(TimelineEntry {
-            at_ms: u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            event,
-        });
+        self.entries.push_back(TimelineEntry { at_ms, event });
     }
 
     /// Entries in chronological order.
