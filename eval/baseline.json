@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "true_positives": 4,
+  "false_positives": 0,
+  "true_negatives": 3,
+  "false_negatives": 0,
+  "samples": [
+    {
+      "name": "benign/notes.txt",
+      "verdict": "true-negative"
+    },
+    {
+      "name": "benign/config.json",
+      "verdict": "true-negative"
+    },
+    {
+      "name": "benign/clean-script.sh",
+      "verdict": "true-negative"
+    },
+    {
+      "name": "malicious-synthetic/pdf-js-launch.pdf",
+      "verdict": "true-positive"
+    },
+    {
+      "name": "malicious-synthetic/script-download-execute.ps1",
+      "verdict": "true-positive"
+    },
+    {
+      "name": "malicious-synthetic/ole-macro-marker.bin",
+      "verdict": "true-positive"
+    },
+    {
+      "name": "generated/eicar",
+      "verdict": "true-positive"
+    }
+  ]
+}

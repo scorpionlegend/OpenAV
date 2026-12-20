@@ -95,7 +95,7 @@ impl Manifest {
 }
 
 /// Confusion-matrix cell for one sample.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Verdict {
     /// Malicious sample that was detected.
@@ -295,6 +295,130 @@ pub fn run(corpus_dir: &Path, manifest: &Manifest) -> Result<Report, String> {
     Ok(report)
 }
 
+/// One recorded sample verdict.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BaselineSample {
+    /// Sample name (path or `generated/<kind>`).
+    pub name: String,
+    /// Verdict when the baseline was recorded.
+    pub verdict: Verdict,
+}
+
+/// Recorded baseline report used to gate CI against regressions.
+///
+/// Deliberately excludes the corpus path (machine-dependent) and carries only
+/// what regression checks need: the confusion counts and each sample's
+/// verdict.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Baseline {
+    /// Baseline format version.
+    pub version: u32,
+    /// True positives when recorded.
+    pub true_positives: usize,
+    /// False positives when recorded.
+    pub false_positives: usize,
+    /// True negatives when recorded.
+    pub true_negatives: usize,
+    /// False negatives when recorded.
+    pub false_negatives: usize,
+    /// Per-sample verdicts when recorded.
+    pub samples: Vec<BaselineSample>,
+}
+
+impl Baseline {
+    /// Captures the current report as a baseline.
+    #[must_use]
+    pub fn from_report(report: &Report) -> Self {
+        Self {
+            version: 1,
+            true_positives: report.true_positives,
+            false_positives: report.false_positives,
+            true_negatives: report.true_negatives,
+            false_negatives: report.false_negatives,
+            samples: report
+                .samples
+                .iter()
+                .map(|sample| BaselineSample {
+                    name: sample.name.clone(),
+                    verdict: sample.verdict,
+                })
+                .collect(),
+        }
+    }
+
+    /// Parses a baseline from JSON.
+    ///
+    /// # Errors
+    ///
+    /// Fails on invalid JSON or a shape mismatch.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let baseline: Self =
+            serde_json::from_str(text).map_err(|error| format!("invalid baseline: {error}"))?;
+        if baseline.version != 1 {
+            return Err(format!(
+                "unsupported baseline version {}, expected 1",
+                baseline.version
+            ));
+        }
+        Ok(baseline)
+    }
+
+    /// Serializes the baseline as pretty JSON.
+    ///
+    /// # Errors
+    ///
+    /// Fails only if serialization does, which cannot happen for this shape.
+    pub fn to_json(&self) -> Result<String, String> {
+        serde_json::to_string_pretty(self).map_err(|error| error.to_string())
+    }
+
+    /// Lists regressions of `report` relative to this baseline.
+    ///
+    /// A regression is a worse verdict for a recorded sample (TP→FN,
+    /// TN→FP, or a new FP/FN) or an increase in false positives or false
+    /// negatives overall. Improvements and new benign samples are not
+    /// regressions.
+    #[must_use]
+    pub fn regressions(&self, report: &Report) -> Vec<String> {
+        let mut found = Vec::new();
+        if report.false_positives > self.false_positives {
+            found.push(format!(
+                "false positives increased: {} -> {}",
+                self.false_positives, report.false_positives
+            ));
+        }
+        if report.false_negatives > self.false_negatives {
+            found.push(format!(
+                "false negatives increased: {} -> {}",
+                self.false_negatives, report.false_negatives
+            ));
+        }
+        for sample in &report.samples {
+            let recorded = self
+                .samples
+                .iter()
+                .find(|entry| entry.name == sample.name)
+                .map(|entry| entry.verdict);
+            let worse = match (recorded, sample.verdict) {
+                (Some(Verdict::TruePositive), Verdict::FalseNegative) => {
+                    Some("was TP, now FN (missed)")
+                }
+                (Some(Verdict::TrueNegative), Verdict::FalsePositive) => {
+                    Some("was TN, now FP (false alarm)")
+                }
+                (Some(Verdict::FalsePositive), Verdict::FalsePositive) => None,
+                (None, Verdict::FalsePositive) => Some("new sample is a FP"),
+                (None, Verdict::FalseNegative) => Some("new sample is a FN"),
+                _ => None,
+            };
+            if let Some(reason) = worse {
+                found.push(format!("{}: {reason}", sample.name));
+            }
+        }
+        found
+    }
+}
+
 /// Default corpus location for development builds.
 #[must_use]
 pub fn default_corpus_dir() -> PathBuf {
@@ -303,7 +427,10 @@ pub fn default_corpus_dir() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{Manifest, Report, Verdict, default_corpus_dir, eicar_bytes, evaluate_bytes, run};
+    use super::{
+        Baseline, Manifest, Report, SampleOutcome, Verdict, default_corpus_dir, eicar_bytes,
+        evaluate_bytes, run,
+    };
 
     #[test]
     fn eicar_digest_matches_the_builtin_database_entry() {
@@ -376,6 +503,86 @@ mod tests {
         );
         // Benign samples must not be attributed to any rule.
         assert!(report.attribution.values().all(|(_, benign)| *benign == 0));
+    }
+
+    fn report_with(samples: Vec<(&str, Verdict)>) -> Report {
+        let mut report = Report {
+            corpus: "synthetic".into(),
+            true_positives: 0,
+            false_positives: 0,
+            true_negatives: 0,
+            false_negatives: 0,
+            samples: Vec::new(),
+            attribution: Default::default(),
+        };
+        for (name, verdict) in samples {
+            match verdict {
+                Verdict::TruePositive => report.true_positives += 1,
+                Verdict::FalsePositive => report.false_positives += 1,
+                Verdict::TrueNegative => report.true_negatives += 1,
+                Verdict::FalseNegative => report.false_negatives += 1,
+            }
+            let detected = matches!(verdict, Verdict::TruePositive | Verdict::FalsePositive);
+            report.samples.push(SampleOutcome {
+                name: name.to_string(),
+                label: if detected || verdict == Verdict::FalseNegative {
+                    "malicious".to_string()
+                } else {
+                    "benign".to_string()
+                },
+                detected,
+                verdict,
+                attribution: Vec::new(),
+            });
+        }
+        report
+    }
+
+    #[test]
+    fn baseline_round_trips_and_accepts_its_own_report() {
+        let manifest = Manifest::parse(include_str!("../../../eval/corpus/manifest.toml")).unwrap();
+        let report = run(&default_corpus_dir(), &manifest).unwrap();
+        let baseline = Baseline::from_report(&report);
+        let reparsed = Baseline::parse(&baseline.to_json().unwrap()).unwrap();
+        assert_eq!(baseline, reparsed);
+        assert!(baseline.regressions(&report).is_empty());
+    }
+
+    #[test]
+    fn baseline_flags_worse_verdicts() {
+        let baseline = Baseline::from_report(&report_with(vec![
+            ("a.pdf", Verdict::TruePositive),
+            ("b.txt", Verdict::TrueNegative),
+        ]));
+        let current = report_with(vec![
+            ("a.pdf", Verdict::FalseNegative),
+            ("b.txt", Verdict::FalsePositive),
+        ]);
+        let regressions = baseline.regressions(&current);
+        // Two overall increases plus one line per worsened sample.
+        assert_eq!(regressions.len(), 4, "{regressions:?}");
+        assert!(regressions.iter().any(|line| line.contains("a.pdf")));
+        assert!(regressions.iter().any(|line| line.contains("b.txt")));
+    }
+
+    #[test]
+    fn baseline_ignores_improvements_and_new_benign_samples() {
+        let baseline = Baseline::from_report(&report_with(vec![("a.ps1", Verdict::FalseNegative)]));
+        let current = report_with(vec![
+            ("a.ps1", Verdict::TruePositive),
+            ("new.txt", Verdict::TrueNegative),
+        ]);
+        assert!(baseline.regressions(&current).is_empty());
+    }
+
+    #[test]
+    fn baseline_rejects_unknown_version() {
+        let baseline = Baseline::from_report(&report_with(vec![]));
+        let text = baseline
+            .to_json()
+            .unwrap()
+            .replace("\"version\": 1", "\"version\": 9");
+        assert!(Baseline::parse(&text).is_err());
     }
 
     #[test]

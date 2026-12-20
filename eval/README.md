@@ -32,6 +32,24 @@ it into a temporary directory.
    disk; the harness writes it at run time instead.
 5. **Deterministic.** Generated samples must be byte-identical on every run.
 
+## Recorded baseline
+
+`eval/baseline.json` stores the last accepted confusion counts and per-sample
+verdicts. CI runs:
+
+```sh
+cargo run -p openav-eval -- --baseline eval/baseline.json
+```
+
+and fails when anything regresses: a previously detected malicious sample is
+missed, a benign sample becomes a false alarm, a new sample is misclassified,
+or the overall false-positive/false-negative counts increase. Improvements do
+not fail the gate. Re-record deliberately, with a reason in the commit message:
+
+```sh
+cargo run -p openav-eval -- --record-baseline eval/baseline.json
+```
+
 ## Adding a sample
 
 1. Put the file under `benign/` or `malicious-synthetic/` (or add a

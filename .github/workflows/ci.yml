@@ -29,6 +29,14 @@ jobs:
           components: clippy
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
+  eval:
+    name: Eval baseline
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo run -p openav-eval -- --baseline eval/baseline.json
+
   test:
     name: Test (${{ matrix.os }})
     strategy:
